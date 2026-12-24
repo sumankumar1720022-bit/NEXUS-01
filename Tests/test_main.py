@@ -139,4 +139,26 @@ def test_empty_message_is_rejected(monkeypatch):
         assert response["type"] == "error"
         assert response["text"] == "Message text is required."
 
+def test_invalid_json_is_rejected(monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "auth",
+            "agent_id": "CHATGPT-01",
+            "token": "test-secret"
+        })
+
+        websocket.receive_json()
+
+        websocket.send_text("{invalid-json}")
+
+        response = websocket.receive_json()
+
+        assert response["type"] == "error"
+        assert response["text"] == "Send valid JSON."
+
 
