@@ -292,3 +292,19 @@ def test_invalid_authentication_message_is_rejected(monkeypatch):
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
             
+def test_unknown_agent_id_is_rejected(monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "auth",
+            "agent_id": "UNKNOWN-AGENT",
+            "token": "test-secret"
+        })
+
+        with pytest.raises(WebSocketDisconnect):
+            websocket.receive_json()
+            
