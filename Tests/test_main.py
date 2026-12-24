@@ -276,3 +276,19 @@ def test_disconnected_agent_is_removed(monkeypatch):
     assert count_response.json() == {
         "connected_agents": 0
     }
+def test_invalid_authentication_message_is_rejected(monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "message",
+            "agent_id": "CHATGPT-01",
+            "token": "test-secret"
+        })
+
+        with pytest.raises(WebSocketDisconnect):
+            websocket.receive_json()
+            
