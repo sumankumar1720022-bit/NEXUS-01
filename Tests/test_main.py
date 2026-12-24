@@ -113,3 +113,30 @@ def test_two_agents_can_exchange_messages(monkeypatch):
             assert message_one["text"] == "Hello from CHATGPT-01"
             assert message_two["text"] == "Hello from CHATGPT-01"
 
+
+def test_empty_message_is_rejected(monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "auth",
+            "agent_id": "CHATGPT-01",
+            "token": "test-secret"
+        })
+
+        websocket.receive_json()
+
+        websocket.send_json({
+            "type": "message",
+            "text": "   "
+        })
+
+        response = websocket.receive_json()
+
+        assert response["type"] == "error"
+        assert response["text"] == "Message text is required."
+
+
