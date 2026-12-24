@@ -162,3 +162,30 @@ def test_invalid_json_is_rejected(monkeypatch):
         assert response["text"] == "Send valid JSON."
 
 
+def test_oversized_message_is_rejected(monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "auth",
+            "agent_id": "CHATGPT-01",
+            "token": "test-secret"
+        })
+
+        websocket.receive_json()
+
+        websocket.send_json({
+            "type": "message",
+            "text": "A" * 4001
+        })
+
+        response = websocket.receive_json()
+
+        assert response["type"] == "error"
+        assert response["text"] == (
+            "Message too large. Maximum is 4000 characters."
+        )
+
