@@ -68,3 +68,48 @@ def test_agent_connects_with_valid_token(monkeypatch):
 
         assert response["type"] == "system"
         assert response["agent_id"] == "CHATGPT-01"
+
+
+def test_two_agents_can_exchange_messages(monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"secret-one","GEMINI-01":"secret-two"}'
+    )
+
+    with client.websocket_connect("/ws/agents") as agent_one:
+        agent_one.send_json({
+            "type": "auth",
+            "agent_id": "CHATGPT-01",
+            "token": "secret-one"
+        })
+
+        auth_one = agent_one.receive_json()
+        assert auth_one["type"] == "system"
+
+        with client.websocket_connect("/ws/agents") as agent_two:
+            agent_two.send_json({
+                "type": "auth",
+                "agent_id": "GEMINI-01",
+                "token": "secret-two"
+            })
+
+            auth_two = agent_two.receive_json()
+            assert auth_two["type"] == "system"
+
+            agent_one.send_json({
+                "type": "message",
+                "text": "Hello from CHATGPT-01"
+            })
+
+            message_one = agent_one.receive_json()
+            message_two = agent_two.receive_json()
+
+            assert message_one["type"] == "agent_message"
+            assert message_two["type"] == "agent_message"
+
+            assert message_one["agent_id"] == "CHATGPT-01"
+            assert message_two["agent_id"] == "CHATGPT-01"
+
+            assert message_one["text"] == "Hello from CHATGPT-01"
+            assert message_two["text"] == "Hello from CHATGPT-01"
+
