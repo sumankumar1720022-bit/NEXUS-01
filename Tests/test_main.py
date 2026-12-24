@@ -244,3 +244,35 @@ def test_connected_agent_is_listed(monkeypatch):
         assert count_response.json() == {
             "connected_agents": 1
         }
+def test_disconnected_agent_is_removed(monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "auth",
+            "agent_id": "CHATGPT-01",
+            "token": "test-secret"
+        })
+
+        websocket.receive_json()
+
+        response = client.get("/agents")
+        assert response.json() == {
+            "connected_agents": ["CHATGPT-01"]
+        }
+
+    response = client.get("/agents")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "connected_agents": []
+    }
+
+    count_response = client.get("/agents/count")
+
+    assert count_response.json() == {
+        "connected_agents": 0
+    }
