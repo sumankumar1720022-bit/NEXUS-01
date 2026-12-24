@@ -1,4 +1,3 @@
-
 from fastapi.testclient import TestClient
 
 from Backend.main import app
@@ -11,4 +10,3 @@ def test_health_check():
 
     assert response.status_code == 200
     assert response.json() == {"ok": True}
-  
