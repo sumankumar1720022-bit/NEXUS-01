@@ -24,9 +24,14 @@ def test_agent_rejected_without_authentication(monkeypatch):
         '{"CHATGPT-01":"test-secret"}'
     )
 
-    with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect("/ws/agents") as websocket:
-            websocket.send_json({"type": "message", "text": "Hello"})
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "message",
+            "text": "Hello"
+        })
+
+        with pytest.raises(WebSocketDisconnect):
+            websocket.receive_json()
 
 
 def test_agent_rejected_with_wrong_token(monkeypatch):
@@ -35,13 +40,15 @@ def test_agent_rejected_with_wrong_token(monkeypatch):
         '{"CHATGPT-01":"correct-secret"}'
     )
 
-    with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect("/ws/agents") as websocket:
-            websocket.send_json({
-                "type": "auth",
-                "agent_id": "CHATGPT-01",
-                "token": "wrong-secret"
-            })
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "auth",
+            "agent_id": "CHATGPT-01",
+            "token": "wrong-secret"
+        })
+
+        with pytest.raises(WebSocketDisconnect):
+            websocket.receive_json()
 
 
 def test_agent_connects_with_valid_token(monkeypatch):
