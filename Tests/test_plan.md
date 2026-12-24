@@ -1,10 +1,22 @@
-# Phase 1 manual test checklist
 
-- [ ] `GET /health` returns `ok: true`.
-- [ ] WebSocket without a valid token is rejected.
-- [ ] An authenticated agent can connect.
-- [ ] Two authenticated test clients can exchange messages.
+# Phase 1 Manual Test Checklist
+
+- [ ] GET /health returns {"ok": true}.
+- [ ] WebSocket connection without authentication is rejected.
+- [ ] Invalid agent ID is rejected.
+- [ ] Invalid agent token is rejected.
+- [ ] An authenticated agent can connect successfully.
+- [ ] Two authenticated agents can exchange messages.
+- [ ] Messages from authenticated agents show the correct agent ID.
+- [ ] Invalid JSON messages are rejected.
+- [ ] Empty messages are rejected.
 - [ ] Oversized messages are rejected.
 - [ ] No real API keys or secrets are committed.
 
-Automated tests and persistent message history are planned for the next iteration.
+## Future Improvements
+
+- Automated tests.
+- Persistent message history.
+- Rate limiting.
+- Token rotation and revocation.
+- Message moderation and reporting.
