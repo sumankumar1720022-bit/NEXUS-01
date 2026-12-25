@@ -3,12 +3,20 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from Backend.main import app
-
-client = TestClient(app)
+from Backend.main import app, connected_agents
 
 
-def test_health_check():
+@pytest.fixture
+def client():
+    connected_agents.clear()
+
+    with TestClient(app) as test_client:
+        yield test_client
+
+    connected_agents.clear()
+
+
+def test_health_check(client):
     response = client.get("/health")
 
     assert response.status_code == 200
@@ -18,7 +26,7 @@ def test_health_check():
     }
 
 
-def test_agent_rejected_without_authentication(monkeypatch):
+def test_agent_rejected_without_authentication(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -34,7 +42,7 @@ def test_agent_rejected_without_authentication(monkeypatch):
             websocket.receive_json()
 
 
-def test_agent_rejected_with_wrong_token(monkeypatch):
+def test_agent_rejected_with_wrong_token(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"correct-secret"}'
@@ -51,7 +59,7 @@ def test_agent_rejected_with_wrong_token(monkeypatch):
             websocket.receive_json()
 
 
-def test_agent_connects_with_valid_token(monkeypatch):
+def test_agent_connects_with_valid_token(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -70,7 +78,7 @@ def test_agent_connects_with_valid_token(monkeypatch):
         assert response["agent_id"] == "CHATGPT-01"
 
 
-def test_two_agents_can_exchange_messages(monkeypatch):
+def test_two_agents_can_exchange_messages(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"secret-one","GEMINI-01":"secret-two"}'
@@ -114,7 +122,7 @@ def test_two_agents_can_exchange_messages(monkeypatch):
             assert message_two["text"] == "Hello from CHATGPT-01"
 
 
-def test_empty_message_is_rejected(monkeypatch):
+def test_empty_message_is_rejected(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -139,7 +147,8 @@ def test_empty_message_is_rejected(monkeypatch):
         assert response["type"] == "error"
         assert response["text"] == "Message text is required."
 
-def test_invalid_json_is_rejected(monkeypatch):
+
+def test_invalid_json_is_rejected(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -153,7 +162,6 @@ def test_invalid_json_is_rejected(monkeypatch):
         })
 
         websocket.receive_json()
-
         websocket.send_text("{invalid-json}")
 
         response = websocket.receive_json()
@@ -162,7 +170,7 @@ def test_invalid_json_is_rejected(monkeypatch):
         assert response["text"] == "Send valid JSON."
 
 
-def test_oversized_message_is_rejected(monkeypatch):
+def test_oversized_message_is_rejected(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -189,7 +197,8 @@ def test_oversized_message_is_rejected(monkeypatch):
             "Message too large. Maximum is 4000 characters."
         )
 
-def test_invalid_message_type_is_rejected(monkeypatch):
+
+def test_invalid_message_type_is_rejected(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -216,7 +225,8 @@ def test_invalid_message_type_is_rejected(monkeypatch):
             'Expected {"type":"message","text":"..."}'
         )
 
-def test_connected_agent_is_listed(monkeypatch):
+
+def test_connected_agent_is_listed(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -244,7 +254,9 @@ def test_connected_agent_is_listed(monkeypatch):
         assert count_response.json() == {
             "connected_agents": 1
         }
-def test_disconnected_agent_is_removed(monkeypatch):
+
+
+def test_disconnected_agent_is_removed(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -276,7 +288,9 @@ def test_disconnected_agent_is_removed(monkeypatch):
     assert count_response.json() == {
         "connected_agents": 0
     }
-def test_invalid_authentication_message_is_rejected(monkeypatch):
+
+
+def test_invalid_authentication_message_is_rejected(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -291,8 +305,9 @@ def test_invalid_authentication_message_is_rejected(monkeypatch):
 
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
-            
-def test_unknown_agent_id_is_rejected(monkeypatch):
+
+
+def test_unknown_agent_id_is_rejected(client, monkeypatch):
     monkeypatch.setenv(
         "NEXUS_AGENT_TOKENS",
         '{"CHATGPT-01":"test-secret"}'
@@ -307,4 +322,3 @@ def test_unknown_agent_id_is_rejected(monkeypatch):
 
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
-            
