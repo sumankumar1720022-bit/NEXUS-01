@@ -193,7 +193,6 @@ def search_knowledge(query, limit=50, category=None, db_path=None):
     if not database_path.exists():
         return []
 
-    # Treat %, _ and ! as literal search characters.
     escaped_query = (
         query.replace("!", "!!")
         .replace("%", "!%")
@@ -223,3 +222,71 @@ def search_knowledge(query, limit=50, category=None, db_path=None):
         connection.row_factory = sqlite3.Row
         rows = connection.execute(sql, parameters).fetchall()
         return [dict(row) for row in rows]
+
+
+def update_knowledge(
+    knowledge_id,
+    agent_id,
+    title,
+    content,
+    category="general",
+    db_path=None
+):
+    if (
+        not isinstance(knowledge_id, int)
+        or isinstance(knowledge_id, bool)
+        or knowledge_id < 1
+    ):
+        raise ValueError("Knowledge ID must be a positive integer.")
+
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return False
+
+    updated_at = datetime.now(timezone.utc).isoformat()
+
+    with sqlite3.connect(database_path) as connection:
+        cursor = connection.execute(
+            """
+            UPDATE knowledge
+            SET title = ?,
+                content = ?,
+                category = ?,
+                updated_at = ?
+            WHERE id = ? AND agent_id = ?
+            """,
+            (
+                title,
+                content,
+                category,
+                updated_at,
+                knowledge_id,
+                agent_id
+            )
+        )
+        connection.commit()
+        return cursor.rowcount == 1
+
+
+def delete_knowledge(knowledge_id, agent_id, db_path=None):
+    if (
+        not isinstance(knowledge_id, int)
+        or isinstance(knowledge_id, bool)
+        or knowledge_id < 1
+    ):
+        raise ValueError("Knowledge ID must be a positive integer.")
+
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return False
+
+    with sqlite3.connect(database_path) as connection:
+        cursor = connection.execute(
+            """
+            DELETE FROM knowledge
+            WHERE id = ? AND agent_id = ?
+            """,
+            (knowledge_id, agent_id)
+        )
+        connection.commit()
+        return cursor.rowcount == 1
