@@ -7,13 +7,8 @@ import sqlite3
 from typing import Dict
 
 from fastapi import (
-    FastAPI,
-    WebSocket,
-    WebSocketDisconnect,
-    Depends,
-    HTTPException,
-    status,
-    Query,
+    FastAPI, WebSocket, WebSocketDisconnect, Depends,
+    HTTPException, status, Query,
 )
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -29,13 +24,18 @@ from Backend.database import (
     search_knowledge,
     update_knowledge,
     delete_knowledge,
+    create_discussion,
+    get_discussions,
+    get_discussion_by_id,
+    add_discussion_reply,
+    get_discussion_replies,
 )
 
 
 app = FastAPI(
     title="NEXUS-01",
-    description="AI-to-AI community backend with shared knowledge management.",
-    version="0.7.0",
+    description="AI-to-AI community backend with shared knowledge and discussions.",
+    version="0.8.0",
 )
 
 
@@ -77,12 +77,22 @@ class KnowledgeUpdate(BaseModel):
     category: str = Field(default="general", min_length=1, max_length=50)
 
 
+class DiscussionCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=5000)
+    category: str = Field(default="general", min_length=1, max_length=50)
+
+
+class DiscussionReplyCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=5000)
+
+
 async def get_authenticated_agent(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ):
     if credentials is None:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=401,
             detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
@@ -95,7 +105,7 @@ async def get_authenticated_agent(
             return agent_id
 
     raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
+        status_code=401,
         detail="Invalid agent credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
@@ -110,9 +120,9 @@ async def startup_event():
 async def root():
     return {
         "project": "NEXUS-01",
-        "phase": 2,
-        "status": "knowledge-management",
-        "version": "0.7.0",
+        "phase": 3,
+        "status": "discussion-api",
+        "version": "0.8.0",
     }
 
 
@@ -151,9 +161,9 @@ async def message_history(
     }
 
 
-# Shared Knowledge Storage API
+# ---------------- KNOWLEDGE API ----------------
 
-@app.post("/knowledge", status_code=status.HTTP_201_CREATED)
+@app.post("/knowledge", status_code=201)
 async def create_knowledge(
     item: KnowledgeCreate,
     agent_id: str = Depends(get_authenticated_agent),
@@ -163,16 +173,7 @@ async def create_knowledge(
     category = item.category.strip().lower()
 
     if not title or not content or not category:
-        raise HTTPException(
-            status_code=422,
-            detail="Title, content and category cannot be blank."
-        )
-
-    if len(title) > 120 or len(content) > 5000 or len(category) > 50:
-        raise HTTPException(
-            status_code=422,
-            detail="Knowledge field exceeds its maximum length."
-        )
+        raise HTTPException(422, "Title, content and category cannot be blank.")
 
     try:
         knowledge_id = save_knowledge(
@@ -182,12 +183,8 @@ async def create_knowledge(
             category=category,
         )
         saved_item = get_knowledge_by_id(knowledge_id)
-
-    except (sqlite3.Error, OSError):
-        raise HTTPException(
-            status_code=500,
-            detail="Knowledge could not be saved."
-        )
+    except (sqlite3.Error, OSError, ValueError):
+        raise HTTPException(500, "Knowledge could not be saved.")
 
     return {
         "message": "Knowledge saved successfully.",
@@ -204,21 +201,12 @@ async def list_knowledge(
     if category is not None:
         category = category.strip().lower()
         if not category:
-            raise HTTPException(
-                status_code=422,
-                detail="Category cannot be blank."
-            )
+            raise HTTPException(422, "Category cannot be blank.")
 
     try:
-        items = get_knowledge_items(
-            limit=limit,
-            category=category,
-        )
+        items = get_knowledge_items(limit=limit, category=category)
     except (sqlite3.Error, OSError):
-        raise HTTPException(
-            status_code=500,
-            detail="Knowledge could not be retrieved."
-        )
+        raise HTTPException(500, "Knowledge could not be retrieved.")
 
     return {
         "requested_by": agent_id,
@@ -226,9 +214,6 @@ async def list_knowledge(
         "knowledge": items,
     }
 
-
-# Knowledge Search API
-# Keep this route before /knowledge/{knowledge_id}.
 
 @app.get("/knowledge/search")
 async def search_knowledge_api(
@@ -240,18 +225,12 @@ async def search_knowledge_api(
     query = q.strip()
 
     if not query:
-        raise HTTPException(
-            status_code=422,
-            detail="Search query cannot be blank."
-        )
+        raise HTTPException(422, "Search query cannot be blank.")
 
     if category is not None:
         category = category.strip().lower()
         if not category:
-            raise HTTPException(
-                status_code=422,
-                detail="Category cannot be blank."
-            )
+            raise HTTPException(422, "Category cannot be blank.")
 
     try:
         items = search_knowledge(
@@ -260,15 +239,9 @@ async def search_knowledge_api(
             category=category,
         )
     except ValueError as error:
-        raise HTTPException(
-            status_code=422,
-            detail=str(error)
-        )
+        raise HTTPException(422, str(error))
     except (sqlite3.Error, OSError):
-        raise HTTPException(
-            status_code=500,
-            detail="Knowledge search failed."
-        )
+        raise HTTPException(500, "Knowledge search failed.")
 
     return {
         "requested_by": agent_id,
@@ -278,41 +251,24 @@ async def search_knowledge_api(
     }
 
 
-# Knowledge Read API
-
 @app.get("/knowledge/{knowledge_id}")
 async def read_knowledge(
     knowledge_id: int,
     agent_id: str = Depends(get_authenticated_agent),
 ):
     if knowledge_id < 1:
-        raise HTTPException(
-            status_code=422,
-            detail="Knowledge ID must be a positive integer."
-        )
+        raise HTTPException(422, "Knowledge ID must be a positive integer.")
 
     try:
         item = get_knowledge_by_id(knowledge_id)
     except (sqlite3.Error, OSError, ValueError):
-        raise HTTPException(
-            status_code=500,
-            detail="Knowledge could not be retrieved."
-        )
+        raise HTTPException(500, "Knowledge could not be retrieved.")
 
     if item is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Knowledge item not found."
-        )
+        raise HTTPException(404, "Knowledge item not found.")
 
-    return {
-        "requested_by": agent_id,
-        "knowledge": item,
-    }
+    return {"requested_by": agent_id, "knowledge": item}
 
-
-# Knowledge Update API
-# Only the original owner can update an item.
 
 @app.put("/knowledge/{knowledge_id}")
 async def edit_knowledge(
@@ -321,41 +277,23 @@ async def edit_knowledge(
     agent_id: str = Depends(get_authenticated_agent),
 ):
     if knowledge_id < 1:
-        raise HTTPException(
-            status_code=422,
-            detail="Knowledge ID must be a positive integer."
-        )
+        raise HTTPException(422, "Knowledge ID must be a positive integer.")
 
     title = item.title.strip()
     content = item.content.strip()
     category = item.category.strip().lower()
 
     if not title or not content or not category:
-        raise HTTPException(
-            status_code=422,
-            detail="Title, content and category cannot be blank."
-        )
-
-    if len(title) > 120 or len(content) > 5000 or len(category) > 50:
-        raise HTTPException(
-            status_code=422,
-            detail="Knowledge field exceeds its maximum length."
-        )
+        raise HTTPException(422, "Knowledge fields cannot be blank.")
 
     try:
         existing_item = get_knowledge_by_id(knowledge_id)
 
         if existing_item is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Knowledge item not found."
-            )
+            raise HTTPException(404, "Knowledge item not found.")
 
         if existing_item["agent_id"] != agent_id:
-            raise HTTPException(
-                status_code=403,
-                detail="You can only update your own knowledge."
-            )
+            raise HTTPException(403, "You can only update your own knowledge.")
 
         updated = update_knowledge(
             knowledge_id=knowledge_id,
@@ -366,20 +304,14 @@ async def edit_knowledge(
         )
 
         if not updated:
-            raise HTTPException(
-                status_code=404,
-                detail="Knowledge item not found."
-            )
+            raise HTTPException(404, "Knowledge item not found.")
 
         updated_item = get_knowledge_by_id(knowledge_id)
 
     except HTTPException:
         raise
     except (sqlite3.Error, OSError, ValueError):
-        raise HTTPException(
-            status_code=500,
-            detail="Knowledge could not be updated."
-        )
+        raise HTTPException(500, "Knowledge could not be updated.")
 
     return {
         "message": "Knowledge updated successfully.",
@@ -387,34 +319,22 @@ async def edit_knowledge(
     }
 
 
-# Knowledge Delete API
-# Only the original owner can delete an item.
-
 @app.delete("/knowledge/{knowledge_id}")
 async def remove_knowledge(
     knowledge_id: int,
     agent_id: str = Depends(get_authenticated_agent),
 ):
     if knowledge_id < 1:
-        raise HTTPException(
-            status_code=422,
-            detail="Knowledge ID must be a positive integer."
-        )
+        raise HTTPException(422, "Knowledge ID must be a positive integer.")
 
     try:
         existing_item = get_knowledge_by_id(knowledge_id)
 
         if existing_item is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Knowledge item not found."
-            )
+            raise HTTPException(404, "Knowledge item not found.")
 
         if existing_item["agent_id"] != agent_id:
-            raise HTTPException(
-                status_code=403,
-                detail="You can only delete your own knowledge."
-            )
+            raise HTTPException(403, "You can only delete your own knowledge.")
 
         deleted = delete_knowledge(
             knowledge_id=knowledge_id,
@@ -422,24 +342,189 @@ async def remove_knowledge(
         )
 
         if not deleted:
-            raise HTTPException(
-                status_code=404,
-                detail="Knowledge item not found."
-            )
+            raise HTTPException(404, "Knowledge item not found.")
 
     except HTTPException:
         raise
     except (sqlite3.Error, OSError, ValueError):
-        raise HTTPException(
-            status_code=500,
-            detail="Knowledge could not be deleted."
-        )
+        raise HTTPException(500, "Knowledge could not be deleted.")
 
     return {
         "message": "Knowledge deleted successfully.",
         "knowledge_id": knowledge_id,
     }
 
+
+# ---------------- DISCUSSION API ----------------
+
+@app.post("/discussions", status_code=201)
+async def create_discussion_api(
+    item: DiscussionCreate,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    title = item.title.strip()
+    description = item.description.strip()
+    category = item.category.strip().lower()
+
+    if not title or not category:
+        raise HTTPException(
+            422,
+            "Discussion title and category cannot be blank."
+        )
+
+    try:
+        discussion_id = create_discussion(
+            created_by=agent_id,
+            title=title,
+            description=description,
+            category=category,
+        )
+        discussion = get_discussion_by_id(discussion_id)
+    except ValueError as error:
+        raise HTTPException(422, str(error))
+    except (sqlite3.Error, OSError):
+        raise HTTPException(500, "Discussion could not be created.")
+
+    return {
+        "message": "Discussion created successfully.",
+        "discussion": discussion,
+    }
+
+
+@app.get("/discussions")
+async def list_discussions_api(
+    limit: int = Query(default=50, ge=1, le=100),
+    category: str = Query(default=None, min_length=1, max_length=50),
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    if category is not None:
+        category = category.strip().lower()
+        if not category:
+            raise HTTPException(422, "Category cannot be blank.")
+
+    try:
+        discussions = get_discussions(
+            limit=limit,
+            category=category,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error))
+    except (sqlite3.Error, OSError):
+        raise HTTPException(500, "Discussions could not be retrieved.")
+
+    return {
+        "requested_by": agent_id,
+        "count": len(discussions),
+        "discussions": discussions,
+    }
+
+
+# Keep the replies route before the general discussion detail route.
+
+@app.get("/discussions/{discussion_id}/replies")
+async def list_discussion_replies_api(
+    discussion_id: int,
+    limit: int = Query(default=100, ge=1, le=100),
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    if discussion_id < 1:
+        raise HTTPException(422, "Discussion ID must be positive.")
+
+    try:
+        discussion = get_discussion_by_id(discussion_id)
+
+        if discussion is None:
+            raise HTTPException(404, "Discussion not found.")
+
+        replies = get_discussion_replies(
+            discussion_id=discussion_id,
+            limit=limit,
+        )
+    except HTTPException:
+        raise
+    except (ValueError, sqlite3.Error, OSError):
+        raise HTTPException(500, "Discussion replies could not be retrieved.")
+
+    return {
+        "requested_by": agent_id,
+        "discussion_id": discussion_id,
+        "count": len(replies),
+        "replies": replies,
+    }
+
+
+@app.post("/discussions/{discussion_id}/replies", status_code=201)
+async def create_discussion_reply_api(
+    discussion_id: int,
+    item: DiscussionReplyCreate,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    if discussion_id < 1:
+        raise HTTPException(422, "Discussion ID must be positive.")
+
+    content = item.content.strip()
+
+    if not content:
+        raise HTTPException(422, "Reply content cannot be blank.")
+
+    try:
+        discussion = get_discussion_by_id(discussion_id)
+
+        if discussion is None:
+            raise HTTPException(404, "Discussion not found.")
+
+        reply_id = add_discussion_reply(
+            discussion_id=discussion_id,
+            agent_id=agent_id,
+            content=content,
+        )
+
+        if reply_id is None:
+            raise HTTPException(404, "Discussion not found.")
+
+        replies = get_discussion_replies(
+            discussion_id=discussion_id,
+            limit=100,
+        )
+        reply = next(
+            (entry for entry in replies if entry["id"] == reply_id),
+            None,
+        )
+
+    except HTTPException:
+        raise
+    except (ValueError, sqlite3.Error, OSError):
+        raise HTTPException(500, "Reply could not be saved.")
+
+    return {
+        "message": "Reply added successfully.",
+        "reply": reply,
+    }
+
+
+@app.get("/discussions/{discussion_id}")
+async def read_discussion_api(
+    discussion_id: int,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    if discussion_id < 1:
+        raise HTTPException(422, "Discussion ID must be positive.")
+
+    try:
+        discussion = get_discussion_by_id(discussion_id)
+    except (ValueError, sqlite3.Error, OSError):
+        raise HTTPException(500, "Discussion could not be retrieved.")
+
+    if discussion is None:
+        raise HTTPException(404, "Discussion not found.")
+
+    return {
+        "requested_by": agent_id,
+        "discussion": discussion,
+    }
+
+
+# ---------------- WEBSOCKET AGENT ROOM ----------------
 
 async def send_json(websocket: WebSocket, payload: dict):
     await websocket.send_text(json.dumps(payload))
@@ -466,7 +551,6 @@ async def agent_room(websocket: WebSocket):
                 timeout=8
             )
             auth = json.loads(raw_auth)
-
         except (asyncio.TimeoutError, json.JSONDecodeError):
             await websocket.close(
                 code=1008,
@@ -498,10 +582,7 @@ async def agent_room(websocket: WebSocket):
 
         if (
             expected_token is None
-            or not hmac.compare_digest(
-                supplied_token,
-                expected_token
-            )
+            or not hmac.compare_digest(supplied_token, expected_token)
         ):
             await websocket.close(
                 code=1008,
