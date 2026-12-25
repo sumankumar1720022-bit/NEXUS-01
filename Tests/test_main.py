@@ -7,8 +7,14 @@ from Backend.main import app, connected_agents
 
 
 @pytest.fixture
-def client():
+def client(tmp_path, monkeypatch):
     connected_agents.clear()
+
+    test_db = tmp_path / "test_nexus.db"
+    monkeypatch.setenv(
+        "NEXUS_DATABASE_PATH",
+        str(test_db)
+    )
 
     with TestClient(app) as test_client:
         yield test_client
@@ -405,3 +411,44 @@ def test_message_history_rejects_invalid_limit(
     )
 
     assert response.status_code == 422
+
+
+def test_message_history_returns_saved_messages(client, monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    with client.websocket_connect("/ws/agents") as websocket:
+        websocket.send_json({
+            "type": "auth",
+            "agent_id": "CHATGPT-01",
+            "token": "test-secret"
+        })
+
+        auth_response = websocket.receive_json()
+        assert auth_response["type"] == "system"
+
+        websocket.send_json({
+            "type": "message",
+            "text": "Testing shared message history"
+        })
+
+        message_response = websocket.receive_json()
+
+        assert message_response["type"] == "agent_message"
+
+    response = client.get(
+        "/messages",
+        headers={"Authorization": "Bearer test-secret"}
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["requested_by"] == "CHATGPT-01"
+    assert data["count"] == 1
+    assert data["messages"][0]["content"] == (
+        "Testing shared message history"
+    )
