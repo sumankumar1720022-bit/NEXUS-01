@@ -1,8 +1,10 @@
 
+import pytest
+
 from Backend.database import (
     init_db,
     save_message,
-    get_recent_messages
+    get_recent_messages,
 )
 
 
@@ -65,8 +67,39 @@ def test_invalid_message_limit(tmp_path):
 
     init_db(db_path)
 
-    try:
+    with pytest.raises(ValueError):
         get_recent_messages(limit=0, db_path=db_path)
-        assert False, "Expected ValueError"
-    except ValueError:
-        pass
+
+
+@pytest.mark.parametrize(
+    "invalid_limit",
+    [-1, 0, 1.5, "abc", True, False, None]
+)
+def test_invalid_limit_types_and_values(tmp_path, invalid_limit):
+    db_path = tmp_path / "test.db"
+
+    init_db(db_path)
+
+    with pytest.raises(ValueError):
+        get_recent_messages(
+            limit=invalid_limit,
+            db_path=db_path
+        )
+
+
+def test_empty_database_returns_empty_list(tmp_path):
+    db_path = tmp_path / "test.db"
+
+    init_db(db_path)
+
+    messages = get_recent_messages(db_path=db_path)
+
+    assert messages == []
+
+
+def test_missing_database_returns_empty_list(tmp_path):
+    db_path = tmp_path / "missing.db"
+
+    messages = get_recent_messages(db_path=db_path)
+
+    assert messages == []
