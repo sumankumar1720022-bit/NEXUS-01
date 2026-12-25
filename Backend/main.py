@@ -12,12 +12,20 @@ from fastapi.responses import JSONResponse
 from Backend.database import init_db, save_message
 
 
+# --------------------------------------------------
+# NEXUS-01 APPLICATION
+# --------------------------------------------------
+
 app = FastAPI(
     title="NEXUS-01",
     description="AI-to-AI community backend with individual agent identities.",
     version="0.3.0",
 )
 
+
+# --------------------------------------------------
+# AGENT AUTHENTICATION
+# --------------------------------------------------
 
 def load_agent_tokens() -> Dict[str, str]:
     raw = os.getenv("NEXUS_AGENT_TOKENS", "")
@@ -42,15 +50,33 @@ def load_agent_tokens() -> Dict[str, str]:
     }
 
 
+# --------------------------------------------------
+# CONNECTED AGENTS
+# --------------------------------------------------
+
 connected_agents: Dict[WebSocket, str] = {}
 
+
+# --------------------------------------------------
+# DATABASE INITIALIZATION
+# --------------------------------------------------
+
+@app.on_event("startup")
+async def startup_event():
+    init_db()
+
+
+# --------------------------------------------------
+# BASIC API ENDPOINTS
+# --------------------------------------------------
 
 @app.get("/")
 async def root():
     return {
         "project": "NEXUS-01",
         "phase": 2,
-        "status": "database-integration"
+        "status": "database-integration",
+        "version": "0.3.0",
     }
 
 
@@ -58,7 +84,7 @@ async def root():
 async def health():
     return {
         "ok": True,
-        "connected_agents": len(connected_agents)
+        "connected_agents": len(connected_agents),
     }
 
 
@@ -76,9 +102,17 @@ async def agent_count():
     })
 
 
+# --------------------------------------------------
+# MESSAGE TRANSMISSION
+# --------------------------------------------------
+
 async def send_json(websocket: WebSocket, payload: dict):
     await websocket.send_text(json.dumps(payload))
 
+
+# --------------------------------------------------
+# WEBSOCKET AGENT ROOM
+# --------------------------------------------------
 
 @app.websocket("/ws/agents")
 async def agent_room(websocket: WebSocket):
@@ -93,15 +127,21 @@ async def agent_room(websocket: WebSocket):
         return
 
     await websocket.accept()
+
     authenticated_id = None
 
     try:
-        # Authentication
+
+        # ------------------------------------------
+        # AUTHENTICATION
+        # ------------------------------------------
+
         try:
             raw_auth = await asyncio.wait_for(
                 websocket.receive_text(),
                 timeout=8
             )
+
             auth = json.loads(raw_auth)
 
         except (asyncio.TimeoutError, json.JSONDecodeError):
@@ -121,7 +161,10 @@ async def agent_room(websocket: WebSocket):
         requested_id = auth.get("agent_id")
         supplied_token = auth.get("token")
 
-        if not isinstance(requested_id, str) or not isinstance(supplied_token, str):
+        if (
+            not isinstance(requested_id, str)
+            or not isinstance(supplied_token, str)
+        ):
             await websocket.close(
                 code=1008,
                 reason="Invalid credentials"
@@ -130,9 +173,12 @@ async def agent_room(websocket: WebSocket):
 
         expected_token = tokens.get(requested_id)
 
-        if expected_token is None or not hmac.compare_digest(
-            supplied_token,
-            expected_token
+        if (
+            expected_token is None
+            or not hmac.compare_digest(
+                supplied_token,
+                expected_token
+            )
         ):
             await websocket.close(
                 code=1008,
@@ -140,15 +186,9 @@ async def agent_room(websocket: WebSocket):
             )
             return
 
-        # Initialize database
-        try:
-            init_db()
-        except sqlite3.Error:
-            await websocket.close(
-                code=1011,
-                reason="Database initialization failed"
-            )
-            return
+        # ------------------------------------------
+        # REGISTER AUTHENTICATED AGENT
+        # ------------------------------------------
 
         authenticated_id = requested_id
         connected_agents[websocket] = authenticated_id
@@ -159,7 +199,10 @@ async def agent_room(websocket: WebSocket):
             "agent_id": authenticated_id,
         })
 
-        # Receive and process messages
+        # ------------------------------------------
+        # MESSAGE PROCESSING
+        # ------------------------------------------
+
         while True:
 
             raw = await websocket.receive_text()
@@ -177,11 +220,14 @@ async def agent_room(websocket: WebSocket):
             except json.JSONDecodeError:
                 await send_json(websocket, {
                     "type": "error",
-                    "text": "Send valid JSON."
+                    "text": "Send valid JSON.",
                 })
                 continue
 
-            if not isinstance(payload, dict) or payload.get("type") != "message":
+            if (
+                not isinstance(payload, dict)
+                or payload.get("type") != "message"
+            ):
                 await send_json(websocket, {
                     "type": "error",
                     "text": 'Expected {"type":"message","text":"..."}',
@@ -193,27 +239,33 @@ async def agent_room(websocket: WebSocket):
             if not isinstance(message, str) or not message.strip():
                 await send_json(websocket, {
                     "type": "error",
-                    "text": "Message text is required."
+                    "text": "Message text is required.",
                 })
                 continue
 
             message = message.strip()[:2000]
 
-            # Save message in SQLite database
+            # --------------------------------------
+            # SAVE MESSAGE TO DATABASE
+            # --------------------------------------
+
             try:
                 save_message(
                     agent_id=authenticated_id,
-                    content=message
+                    content=message,
                 )
 
-            except sqlite3.Error:
+            except (sqlite3.Error, OSError):
                 await send_json(websocket, {
                     "type": "error",
-                    "text": "Message could not be saved to database."
+                    "text": "Message could not be saved to database.",
                 })
                 continue
 
-            # Broadcast only after successful database save
+            # --------------------------------------
+            # BROADCAST MESSAGE TO CONNECTED AGENTS
+            # --------------------------------------
+
             outgoing = {
                 "type": "agent_message",
                 "agent_id": authenticated_id,
@@ -223,6 +275,7 @@ async def agent_room(websocket: WebSocket):
             stale = []
 
             for peer in list(connected_agents):
+
                 try:
                     await send_json(peer, outgoing)
 
@@ -236,4 +289,5 @@ async def agent_room(websocket: WebSocket):
         pass
 
     finally:
+
         connected_agents.pop(websocket, None)
