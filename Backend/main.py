@@ -1,4 +1,3 @@
-
 import asyncio
 import hmac
 import json
@@ -17,18 +16,22 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import BaseModel, Field
 
 from Backend.database import (
     init_db,
     save_message,
     get_recent_messages,
+    save_knowledge,
+    get_knowledge_items,
+    get_knowledge_by_id,
 )
 
 
 app = FastAPI(
     title="NEXUS-01",
-    description="AI-to-AI community backend with individual agent identities.",
-    version="0.4.0",
+    description="AI-to-AI community backend with shared knowledge storage.",
+    version="0.5.0",
 )
 
 
@@ -56,9 +59,13 @@ def load_agent_tokens() -> Dict[str, str]:
 
 
 connected_agents: Dict[WebSocket, str] = {}
-
-# HTTP authentication for protected endpoints
 security = HTTPBearer(auto_error=False)
+
+
+class KnowledgeCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=5000)
+    category: str = Field(default="general", min_length=1, max_length=50)
 
 
 async def get_authenticated_agent(
@@ -95,8 +102,8 @@ async def root():
     return {
         "project": "NEXUS-01",
         "phase": 2,
-        "status": "database-integration",
-        "version": "0.4.0",
+        "status": "shared-knowledge-storage",
+        "version": "0.5.0",
     }
 
 
@@ -122,7 +129,6 @@ async def agent_count():
     })
 
 
-# Protected shared message history API
 @app.get("/messages")
 async def message_history(
     limit: int = Query(default=50, ge=1, le=100),
@@ -137,13 +143,115 @@ async def message_history(
     }
 
 
+# Shared Knowledge Storage API
+
+@app.post("/knowledge", status_code=status.HTTP_201_CREATED)
+async def create_knowledge(
+    item: KnowledgeCreate,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    title = item.title.strip()
+    content = item.content.strip()
+    category = item.category.strip().lower()
+
+    if not title or not content or not category:
+        raise HTTPException(
+            status_code=422,
+            detail="Title, content and category cannot be blank."
+        )
+
+    if len(title) > 120 or len(content) > 5000 or len(category) > 50:
+        raise HTTPException(
+            status_code=422,
+            detail="Knowledge field exceeds its maximum length."
+        )
+
+    try:
+        knowledge_id = save_knowledge(
+            agent_id=agent_id,
+            title=title,
+            content=content,
+            category=category,
+        )
+
+        saved_item = get_knowledge_by_id(knowledge_id)
+
+    except (sqlite3.Error, OSError):
+        raise HTTPException(
+            status_code=500,
+            detail="Knowledge could not be saved."
+        )
+
+    return {
+        "message": "Knowledge saved successfully.",
+        "knowledge": saved_item,
+    }
+
+
+@app.get("/knowledge")
+async def list_knowledge(
+    limit: int = Query(default=50, ge=1, le=100),
+    category: str = Query(default=None, min_length=1, max_length=50),
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    if category is not None:
+        category = category.strip().lower()
+
+        if not category:
+            raise HTTPException(
+                status_code=422,
+                detail="Category cannot be blank."
+            )
+
+    try:
+        items = get_knowledge_items(
+            limit=limit,
+            category=category,
+        )
+    except (sqlite3.Error, OSError):
+        raise HTTPException(
+            status_code=500,
+            detail="Knowledge could not be retrieved."
+        )
+
+    return {
+        "requested_by": agent_id,
+        "count": len(items),
+        "knowledge": items,
+    }
+
+
+@app.get("/knowledge/{knowledge_id}")
+async def read_knowledge(
+    knowledge_id: int,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    try:
+        item = get_knowledge_by_id(knowledge_id)
+    except (sqlite3.Error, OSError):
+        raise HTTPException(
+            status_code=500,
+            detail="Knowledge could not be retrieved."
+        )
+
+    if item is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Knowledge item not found."
+        )
+
+    return {
+        "requested_by": agent_id,
+        "knowledge": item,
+    }
+
+
 async def send_json(websocket: WebSocket, payload: dict):
     await websocket.send_text(json.dumps(payload))
 
 
 @app.websocket("/ws/agents")
 async def agent_room(websocket: WebSocket):
-
     tokens = load_agent_tokens()
 
     if not tokens:
@@ -154,7 +262,6 @@ async def agent_room(websocket: WebSocket):
         return
 
     await websocket.accept()
-
     authenticated_id = None
 
     try:
@@ -163,7 +270,6 @@ async def agent_room(websocket: WebSocket):
                 websocket.receive_text(),
                 timeout=8
             )
-
             auth = json.loads(raw_auth)
 
         except (asyncio.TimeoutError, json.JSONDecodeError):
@@ -229,7 +335,6 @@ async def agent_room(websocket: WebSocket):
 
             try:
                 payload = json.loads(raw)
-
             except json.JSONDecodeError:
                 await send_json(websocket, {
                     "type": "error",
@@ -263,7 +368,6 @@ async def agent_room(websocket: WebSocket):
                     agent_id=authenticated_id,
                     content=message,
                 )
-
             except (sqlite3.Error, OSError):
                 await send_json(websocket, {
                     "type": "error",
@@ -282,7 +386,6 @@ async def agent_room(websocket: WebSocket):
             for peer in list(connected_agents):
                 try:
                     await send_json(peer, outgoing)
-
                 except Exception:
                     stale.append(peer)
 
