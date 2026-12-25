@@ -59,10 +59,14 @@ def save_message(agent_id, content, db_path=None):
 
 
 def get_recent_messages(limit=50, db_path=None):
-    database_path = Path(db_path) if db_path else get_database_path()
+    if (
+        not isinstance(limit, int)
+        or isinstance(limit, bool)
+        or limit < 1
+    ):
+        raise ValueError("Limit must be a positive integer.")
 
-    if limit < 1:
-        raise ValueError("Limit must be greater than zero.")
+    database_path = Path(db_path) if db_path else get_database_path()
 
     if not database_path.exists():
         return []
