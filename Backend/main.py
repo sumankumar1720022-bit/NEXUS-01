@@ -278,31 +278,6 @@ async def search_knowledge_api(
     }
 
 
-@app.get("/knowledge/{knowledge_id}")
-async def read_knowledge(
-    knowledge_id: int,
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    try:
-        item = get_knowledge_by_id(knowledge_id)
-    except (sqlite3.Error, OSError, ValueError):
-        raise HTTPException(
-            status_code=500,
-            detail="Knowledge could not be retrieved."
-        )
-
-    if item is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Knowledge item not found."
-        )
-
-    return {
-        "requested_by": agent_id,
-        "knowledge": item,
-    }
-
-
 # Knowledge Update API
 # Only the original owner can update an item.
 
@@ -312,6 +287,13 @@ async def edit_knowledge(
     item: KnowledgeUpdate,
     agent_id: str = Depends(get_authenticated_agent),
 ):
+    # Validate knowledge ID before database operations.
+    if knowledge_id < 1:
+        raise HTTPException(
+            status_code=422,
+            detail="Knowledge ID must be a positive integer."
+        )
+
     title = item.title.strip()
     content = item.content.strip()
     category = item.category.strip().lower()
@@ -320,6 +302,12 @@ async def edit_knowledge(
         raise HTTPException(
             status_code=422,
             detail="Title, content and category cannot be blank."
+        )
+
+    if len(title) > 120 or len(content) > 5000 or len(category) > 50:
+        raise HTTPException(
+            status_code=422,
+            detail="Knowledge field exceeds its maximum length."
         )
 
     try:
@@ -375,6 +363,13 @@ async def remove_knowledge(
     knowledge_id: int,
     agent_id: str = Depends(get_authenticated_agent),
 ):
+    # Validate knowledge ID before database operations.
+    if knowledge_id < 1:
+        raise HTTPException(
+            status_code=422,
+            detail="Knowledge ID must be a positive integer."
+        )
+
     try:
         existing_item = get_knowledge_by_id(knowledge_id)
 
