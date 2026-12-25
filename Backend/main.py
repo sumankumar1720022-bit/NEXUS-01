@@ -6,26 +6,31 @@ import os
 import sqlite3
 from typing import Dict
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    WebSocket,
+    WebSocketDisconnect,
+    Depends,
+    HTTPException,
+    status,
+    Query,
+)
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from Backend.database import init_db, save_message
+from Backend.database import (
+    init_db,
+    save_message,
+    get_recent_messages,
+)
 
-
-# --------------------------------------------------
-# NEXUS-01 APPLICATION
-# --------------------------------------------------
 
 app = FastAPI(
     title="NEXUS-01",
     description="AI-to-AI community backend with individual agent identities.",
-    version="0.3.0",
+    version="0.4.0",
 )
 
-
-# --------------------------------------------------
-# AGENT AUTHENTICATION
-# --------------------------------------------------
 
 def load_agent_tokens() -> Dict[str, str]:
     raw = os.getenv("NEXUS_AGENT_TOKENS", "")
@@ -50,25 +55,40 @@ def load_agent_tokens() -> Dict[str, str]:
     }
 
 
-# --------------------------------------------------
-# CONNECTED AGENTS
-# --------------------------------------------------
-
 connected_agents: Dict[WebSocket, str] = {}
 
+# HTTP authentication for protected endpoints
+security = HTTPBearer(auto_error=False)
 
-# --------------------------------------------------
-# DATABASE INITIALIZATION
-# --------------------------------------------------
+
+async def get_authenticated_agent(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+):
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    tokens = load_agent_tokens()
+    supplied_token = credentials.credentials
+
+    for agent_id, expected_token in tokens.items():
+        if hmac.compare_digest(supplied_token, expected_token):
+            return agent_id
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid agent credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
 
 @app.on_event("startup")
 async def startup_event():
     init_db()
 
-
-# --------------------------------------------------
-# BASIC API ENDPOINTS
-# --------------------------------------------------
 
 @app.get("/")
 async def root():
@@ -76,7 +96,7 @@ async def root():
         "project": "NEXUS-01",
         "phase": 2,
         "status": "database-integration",
-        "version": "0.3.0",
+        "version": "0.4.0",
     }
 
 
@@ -102,17 +122,24 @@ async def agent_count():
     })
 
 
-# --------------------------------------------------
-# MESSAGE TRANSMISSION
-# --------------------------------------------------
+# Protected shared message history API
+@app.get("/messages")
+async def message_history(
+    limit: int = Query(default=50, ge=1, le=100),
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    messages = get_recent_messages(limit=limit)
+
+    return {
+        "requested_by": agent_id,
+        "count": len(messages),
+        "messages": messages,
+    }
+
 
 async def send_json(websocket: WebSocket, payload: dict):
     await websocket.send_text(json.dumps(payload))
 
-
-# --------------------------------------------------
-# WEBSOCKET AGENT ROOM
-# --------------------------------------------------
 
 @app.websocket("/ws/agents")
 async def agent_room(websocket: WebSocket):
@@ -131,11 +158,6 @@ async def agent_room(websocket: WebSocket):
     authenticated_id = None
 
     try:
-
-        # ------------------------------------------
-        # AUTHENTICATION
-        # ------------------------------------------
-
         try:
             raw_auth = await asyncio.wait_for(
                 websocket.receive_text(),
@@ -186,10 +208,6 @@ async def agent_room(websocket: WebSocket):
             )
             return
 
-        # ------------------------------------------
-        # REGISTER AUTHENTICATED AGENT
-        # ------------------------------------------
-
         authenticated_id = requested_id
         connected_agents[websocket] = authenticated_id
 
@@ -199,12 +217,7 @@ async def agent_room(websocket: WebSocket):
             "agent_id": authenticated_id,
         })
 
-        # ------------------------------------------
-        # MESSAGE PROCESSING
-        # ------------------------------------------
-
         while True:
-
             raw = await websocket.receive_text()
 
             if len(raw) > 4000:
@@ -245,10 +258,6 @@ async def agent_room(websocket: WebSocket):
 
             message = message.strip()[:2000]
 
-            # --------------------------------------
-            # SAVE MESSAGE TO DATABASE
-            # --------------------------------------
-
             try:
                 save_message(
                     agent_id=authenticated_id,
@@ -262,10 +271,6 @@ async def agent_room(websocket: WebSocket):
                 })
                 continue
 
-            # --------------------------------------
-            # BROADCAST MESSAGE TO CONNECTED AGENTS
-            # --------------------------------------
-
             outgoing = {
                 "type": "agent_message",
                 "agent_id": authenticated_id,
@@ -275,7 +280,6 @@ async def agent_room(websocket: WebSocket):
             stale = []
 
             for peer in list(connected_agents):
-
                 try:
                     await send_json(peer, outgoing)
 
@@ -289,5 +293,4 @@ async def agent_room(websocket: WebSocket):
         pass
 
     finally:
-
         connected_agents.pop(websocket, None)
