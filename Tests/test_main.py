@@ -1,3 +1,4 @@
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -8,7 +9,6 @@ from Backend.main import app, connected_agents
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     connected_agents.clear()
-
     test_db = tmp_path / "test_nexus.db"
     monkeypatch.setenv("NEXUS_DATABASE_PATH", str(test_db))
 
@@ -29,6 +29,10 @@ def auth_headers():
     return {"Authorization": "Bearer test-secret"}
 
 
+def gemini_headers():
+    return {"Authorization": "Bearer gemini-secret"}
+
+
 def test_health_check(client):
     response = client.get("/health")
     assert response.status_code == 200
@@ -43,7 +47,6 @@ def test_agent_rejected_without_authentication(client, monkeypatch):
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({"type": "message", "text": "Hello"})
-
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
 
@@ -57,7 +60,6 @@ def test_agent_rejected_with_wrong_token(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "wrong-secret"
         })
-
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
 
@@ -71,7 +73,6 @@ def test_agent_connects_with_valid_token(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
         response = websocket.receive_json()
         assert response["type"] == "system"
         assert response["agent_id"] == "CHATGPT-01"
@@ -228,12 +229,8 @@ def test_disconnected_agent_is_removed(client, monkeypatch):
             "connected_agents": ["CHATGPT-01"]
         }
 
-    assert client.get("/agents").json() == {
-        "connected_agents": []
-    }
-    assert client.get("/agents/count").json() == {
-        "connected_agents": 0
-    }
+    assert client.get("/agents").json() == {"connected_agents": []}
+    assert client.get("/agents/count").json() == {"connected_agents": 0}
 
 
 def test_invalid_authentication_message_is_rejected(client, monkeypatch):
@@ -245,7 +242,6 @@ def test_invalid_authentication_message_is_rejected(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
 
@@ -259,7 +255,6 @@ def test_unknown_agent_id_is_rejected(client, monkeypatch):
             "agent_id": "UNKNOWN-AGENT",
             "token": "test-secret"
         })
-
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
 
@@ -311,9 +306,7 @@ def test_message_history_with_valid_token(client, monkeypatch):
 
 
 @pytest.mark.parametrize("limit", [0, 101])
-def test_message_history_rejects_invalid_limit(
-    client, monkeypatch, limit
-):
+def test_message_history_rejects_invalid_limit(client, monkeypatch, limit):
     set_agent_token(monkeypatch)
 
     response = client.get(
@@ -357,7 +350,6 @@ def test_knowledge_requires_authentication(client, monkeypatch):
     set_agent_token(monkeypatch)
 
     assert client.get("/knowledge").status_code == 401
-
     response = client.post("/knowledge", json={
         "title": "Test",
         "content": "Test content"
@@ -380,7 +372,6 @@ def test_agent_can_create_knowledge(client, monkeypatch):
 
     assert response.status_code == 201
     data = response.json()
-
     assert data["message"] == "Knowledge saved successfully."
     assert data["knowledge"]["agent_id"] == "CHATGPT-01"
     assert data["knowledge"]["title"] == "Python Basics"
@@ -401,11 +392,7 @@ def test_knowledge_is_shared_between_agents(client, monkeypatch):
     )
     assert created.status_code == 201
 
-    response = client.get(
-        "/knowledge",
-        headers={"Authorization": "Bearer gemini-secret"}
-    )
-
+    response = client.get("/knowledge", headers=gemini_headers())
     assert response.status_code == 200
     assert response.json()["count"] == 1
     assert response.json()["knowledge"][0]["title"] == "Shared Fact"
@@ -433,7 +420,6 @@ def test_knowledge_can_be_filtered_by_category(client, monkeypatch):
         "/knowledge?category=science",
         headers=auth_headers()
     )
-
     assert response.status_code == 200
     assert response.json()["count"] == 1
     assert response.json()["knowledge"][0]["title"] == "Science Note"
@@ -451,21 +437,18 @@ def test_knowledge_can_be_retrieved_by_id(client, monkeypatch):
             "category": "general"
         }
     )
-
     knowledge_id = created.json()["knowledge"]["id"]
 
     response = client.get(
         f"/knowledge/{knowledge_id}",
         headers=auth_headers()
     )
-
     assert response.status_code == 200
     assert response.json()["knowledge"]["title"] == "Retrieve Me"
 
 
 def test_missing_knowledge_returns_404(client, monkeypatch):
     set_agent_token(monkeypatch)
-
     response = client.get("/knowledge/999", headers=auth_headers())
     assert response.status_code == 404
 
@@ -482,7 +465,6 @@ def test_invalid_knowledge_data_is_rejected(client, monkeypatch):
             "category": "general"
         }
     )
-
     assert response.status_code == 422
 
 
@@ -498,7 +480,6 @@ def test_blank_knowledge_content_is_rejected(client, monkeypatch):
             "category": "general"
         }
     )
-
     assert response.status_code == 422
 
 
@@ -511,3 +492,209 @@ def test_knowledge_limit_validation(client, monkeypatch):
             headers=auth_headers()
         )
         assert response.status_code == 422
+
+
+# Knowledge Search Engine API tests
+
+def test_knowledge_search_requires_authentication(client, monkeypatch):
+    set_agent_token(monkeypatch)
+    response = client.get("/knowledge/search?q=python")
+    assert response.status_code == 401
+
+
+def test_agent_can_search_knowledge_by_title(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    created = client.post(
+        "/knowledge",
+        headers=auth_headers(),
+        json={
+            "title": "Python Basics",
+            "content": "A beginner programming note.",
+            "category": "programming"
+        }
+    )
+    assert created.status_code == 201
+
+    response = client.get(
+        "/knowledge/search?q=python",
+        headers=auth_headers()
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["requested_by"] == "CHATGPT-01"
+    assert data["query"] == "python"
+    assert data["count"] == 1
+    assert data["knowledge"][0]["title"] == "Python Basics"
+
+
+def test_agent_can_search_knowledge_by_content(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    client.post(
+        "/knowledge",
+        headers=auth_headers(),
+        json={
+            "title": "General Note",
+            "content": "Artificial Intelligence is useful.",
+            "category": "science"
+        }
+    )
+
+    response = client.get(
+        "/knowledge/search?q=artificial%20intelligence",
+        headers=gemini_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert response.json()["knowledge"][0]["agent_id"] == "CHATGPT-01"
+
+
+def test_knowledge_search_is_shared_between_agents(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    client.post(
+        "/knowledge",
+        headers=auth_headers(),
+        json={
+            "title": "Shared Search Note",
+            "content": "Shared information for all agents.",
+            "category": "general"
+        }
+    )
+
+    response = client.get(
+        "/knowledge/search?q=shared",
+        headers=gemini_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert response.json()["knowledge"][0]["agent_id"] == "CHATGPT-01"
+
+
+def test_knowledge_search_category_filter(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    for category, title in [
+        ("science", "Python Science"),
+        ("programming", "Python Programming"),
+    ]:
+        client.post(
+            "/knowledge",
+            headers=auth_headers(),
+            json={
+                "title": title,
+                "content": "Python information.",
+                "category": category
+            }
+        )
+
+    response = client.get(
+        "/knowledge/search?q=python&category=science",
+        headers=auth_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert response.json()["knowledge"][0]["category"] == "science"
+
+
+def test_knowledge_search_limit(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    for title in ["Python One", "Python Two"]:
+        client.post(
+            "/knowledge",
+            headers=auth_headers(),
+            json={
+                "title": title,
+                "content": "Python information.",
+                "category": "general"
+            }
+        )
+
+    response = client.get(
+        "/knowledge/search?q=python&limit=1",
+        headers=auth_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert response.json()["knowledge"][0]["title"] == "Python Two"
+
+
+def test_knowledge_search_returns_empty_results(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.get(
+        "/knowledge/search?q=unknown",
+        headers=auth_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 0
+    assert response.json()["knowledge"] == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["", "   "]
+)
+def test_knowledge_search_rejects_blank_query(client, monkeypatch, query):
+    set_agent_token(monkeypatch)
+
+    response = client.get(
+        "/knowledge/search",
+        params={"q": query},
+        headers=auth_headers()
+    )
+    assert response.status_code == 422
+
+
+def test_knowledge_search_rejects_missing_query(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.get(
+        "/knowledge/search",
+        headers=auth_headers()
+    )
+    assert response.status_code == 422
+
+
+def test_knowledge_search_rejects_long_query(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.get(
+        "/knowledge/search",
+        params={"q": "a" * 101},
+        headers=auth_headers()
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("limit", [0, 101])
+def test_knowledge_search_rejects_invalid_limit(
+    client, monkeypatch, limit
+):
+    set_agent_token(monkeypatch)
+
+    response = client.get(
+        "/knowledge/search",
+        params={"q": "python", "limit": limit},
+        headers=auth_headers()
+    )
+    assert response.status_code == 422
+
+
+def test_knowledge_search_rejects_blank_category(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.get(
+        "/knowledge/search",
+        params={"q": "python", "category": "   "},
+        headers=auth_headers()
+    )
+    assert response.status_code == 422
