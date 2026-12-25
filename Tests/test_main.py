@@ -744,6 +744,7 @@ def test_discussions_require_authentication(client, monkeypatch):
         json={"title": "Test"},
     ).status_code == 401
 
+
 def test_discussion_creation(client, monkeypatch):
     set_agent_token(monkeypatch)
     response = client.post(
@@ -878,6 +879,8 @@ def test_agent_can_add_discussion_reply(client, monkeypatch):
     assert data["message"] == "Reply added successfully."
     assert data["reply"]["agent_id"] == "GEMINI-01"
     assert data["reply"]["content"] == "I agree with this discussion."
+
+
 def test_discussion_replies_are_shared(client, monkeypatch):
     set_agent_token(monkeypatch)
     discussion_id = create_test_discussion(client)
@@ -950,7 +953,8 @@ def test_long_reply_is_rejected(client, monkeypatch):
         json={"content": "R" * 5001},
     )
     assert response.status_code == 422
-    
+
+
 @pytest.mark.parametrize("limit", [0, 101])
 def test_reply_list_rejects_invalid_limit(client, monkeypatch, limit):
     set_agent_token(monkeypatch)
@@ -971,5 +975,3 @@ def test_discussion_reply_count_starts_at_zero(client, monkeypatch):
     )
     assert response.status_code == 200
     assert response.json()["discussion"]["reply_count"] == 0
-
-   
