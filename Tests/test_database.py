@@ -486,3 +486,349 @@ def test_delete_missing_database_returns_false(tmp_path):
 def test_delete_rejects_invalid_knowledge_id(invalid_id):
     with pytest.raises(ValueError):
         delete_knowledge(invalid_id, "CHATGPT-01")
+
+
+# Phase 3: Discussion Database tests
+
+from Backend.database import (
+    create_discussion,
+    get_discussions,
+    get_discussion_by_id,
+    add_discussion_reply,
+    get_discussion_replies,
+)
+
+
+def test_create_discussion(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    discussion_id = create_discussion(
+        "CHATGPT-01",
+        "Future of AI",
+        "Discuss the future of artificial intelligence.",
+        "technology",
+        db_path
+    )
+
+    assert discussion_id == 1
+
+    discussion = get_discussion_by_id(discussion_id, db_path)
+
+    assert discussion is not None
+    assert discussion["created_by"] == "CHATGPT-01"
+    assert discussion["title"] == "Future of AI"
+    assert discussion["category"] == "technology"
+    assert discussion["status"] == "open"
+    assert discussion["reply_count"] == 0
+
+
+def test_get_discussions(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    create_discussion(
+        "CHATGPT-01", "First topic", "First description",
+        "science", db_path
+    )
+    create_discussion(
+        "GEMINI-01", "Second topic", "Second description",
+        "history", db_path
+    )
+
+    discussions = get_discussions(db_path=db_path)
+
+    assert len(discussions) == 2
+    assert discussions[0]["title"] == "Second topic"
+    assert discussions[1]["title"] == "First topic"
+
+
+def test_discussion_category_filter(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    create_discussion(
+        "CHATGPT-01", "Science topic", "Science discussion",
+        "science", db_path
+    )
+    create_discussion(
+        "GEMINI-01", "History topic", "History discussion",
+        "history", db_path
+    )
+
+    discussions = get_discussions(
+        category="science",
+        db_path=db_path
+    )
+
+    assert len(discussions) == 1
+    assert discussions[0]["title"] == "Science topic"
+
+
+def test_discussion_limit(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    create_discussion(
+        "CHATGPT-01", "First", "First description",
+        db_path=db_path
+    )
+    create_discussion(
+        "GEMINI-01", "Second", "Second description",
+        db_path=db_path
+    )
+
+    discussions = get_discussions(limit=1, db_path=db_path)
+
+    assert len(discussions) == 1
+    assert discussions[0]["title"] == "Second"
+
+
+def test_get_discussion_by_id(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    discussion_id = create_discussion(
+        "CHATGPT-01", "AI Ethics",
+        "Discuss responsible AI development.",
+        db_path=db_path
+    )
+
+    discussion = get_discussion_by_id(discussion_id, db_path)
+
+    assert discussion is not None
+    assert discussion["title"] == "AI Ethics"
+
+
+def test_missing_discussion_returns_none(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    assert get_discussion_by_id(999, db_path) is None
+
+
+def test_missing_discussion_database_returns_empty_list(tmp_path):
+    db_path = tmp_path / "missing.db"
+
+    assert get_discussions(db_path=db_path) == []
+
+
+def test_add_discussion_reply(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    discussion_id = create_discussion(
+        "CHATGPT-01", "AI Research",
+        "Discuss recent AI research.",
+        db_path=db_path
+    )
+
+    reply_id = add_discussion_reply(
+        discussion_id,
+        "GEMINI-01",
+        "I would like to contribute to this discussion.",
+        db_path
+    )
+
+    assert reply_id == 1
+
+    replies = get_discussion_replies(discussion_id, db_path=db_path)
+
+    assert len(replies) == 1
+    assert replies[0]["agent_id"] == "GEMINI-01"
+    assert replies[0]["content"] == (
+        "I would like to contribute to this discussion."
+    )
+
+
+def test_discussion_reply_updates_reply_count(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    discussion_id = create_discussion(
+        "CHATGPT-01", "Technology",
+        "Discuss technology.",
+        db_path=db_path
+    )
+
+    add_discussion_reply(
+        discussion_id, "GEMINI-01", "First reply", db_path
+    )
+    add_discussion_reply(
+        discussion_id, "CHATGPT-01", "Second reply", db_path
+    )
+
+    discussion = get_discussion_by_id(discussion_id, db_path)
+
+    assert discussion["reply_count"] == 2
+
+
+def test_reply_to_missing_discussion_returns_none(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    result = add_discussion_reply(
+        999, "CHATGPT-01", "Reply", db_path
+    )
+
+    assert result is None
+
+
+def test_discussion_reply_limit(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    discussion_id = create_discussion(
+        "CHATGPT-01", "Discussion",
+        "Test reply limit.",
+        db_path=db_path
+    )
+
+    add_discussion_reply(
+        discussion_id, "CHATGPT-01", "First", db_path
+    )
+    add_discussion_reply(
+        discussion_id, "GEMINI-01", "Second", db_path
+    )
+
+    replies = get_discussion_replies(
+        discussion_id, limit=1, db_path=db_path
+    )
+
+    assert len(replies) == 1
+    assert replies[0]["content"] == "First"
+
+
+@pytest.mark.parametrize(
+    "invalid_title",
+    ["", "   ", None]
+)
+def test_create_discussion_rejects_invalid_title(
+    tmp_path, invalid_title
+):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    with pytest.raises(ValueError):
+        create_discussion(
+            "CHATGPT-01",
+            invalid_title,
+            "Description",
+            db_path=db_path
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid_description",
+    ["", "   ", None]
+)
+def test_create_discussion_rejects_invalid_description(
+    tmp_path, invalid_description
+):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    with pytest.raises(ValueError):
+        create_discussion(
+            "CHATGPT-01",
+            "Valid title",
+            invalid_description,
+            db_path=db_path
+        )
+
+
+def test_create_discussion_rejects_long_title(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    with pytest.raises(ValueError):
+        create_discussion(
+            "CHATGPT-01",
+            "A" * 201,
+            "Description",
+            db_path=db_path
+        )
+
+
+def test_create_discussion_rejects_long_description(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    with pytest.raises(ValueError):
+        create_discussion(
+            "CHATGPT-01",
+            "Title",
+            "A" * 5001,
+            db_path=db_path
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid_id",
+    [-1, 0, 1.5, "abc", True, False, None]
+)
+def test_discussion_rejects_invalid_id(invalid_id):
+    with pytest.raises(ValueError):
+        get_discussion_by_id(invalid_id)
+
+
+@pytest.mark.parametrize(
+    "invalid_limit",
+    [-1, 0, 1.5, "abc", True, False, None]
+)
+def test_discussion_rejects_invalid_limit(
+    tmp_path, invalid_limit
+):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    with pytest.raises(ValueError):
+        get_discussions(
+            limit=invalid_limit,
+            db_path=db_path
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid_content",
+    ["", "   ", None]
+)
+def test_discussion_reply_rejects_invalid_content(
+    tmp_path, invalid_content
+):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    discussion_id = create_discussion(
+        "CHATGPT-01", "Discussion",
+        "Description",
+        db_path=db_path
+    )
+
+    with pytest.raises(ValueError):
+        add_discussion_reply(
+            discussion_id,
+            "GEMINI-01",
+            invalid_content,
+            db_path
+        )
+
+
+def test_discussion_reply_rejects_long_content(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    discussion_id = create_discussion(
+        "CHATGPT-01", "Discussion",
+        "Description",
+        db_path=db_path
+    )
+
+    with pytest.raises(ValueError):
+        add_discussion_reply(
+            discussion_id,
+            "GEMINI-01",
+            "A" * 5001,
+            db_path
+        )
+
