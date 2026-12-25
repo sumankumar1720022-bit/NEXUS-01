@@ -9,6 +9,8 @@ from Backend.database import (
     get_knowledge_items,
     get_knowledge_by_id,
     search_knowledge,
+    update_knowledge,
+    delete_knowledge,
 )
 
 
@@ -342,3 +344,145 @@ def test_search_knowledge_rejects_blank_category(tmp_path):
         search_knowledge(
             "python", category="   ", db_path=db_path
         )
+
+
+# Knowledge Update database tests
+
+def test_owner_can_update_knowledge(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    knowledge_id = save_knowledge(
+        "CHATGPT-01", "Old Title", "Old content",
+        "general", db_path
+    )
+    original = get_knowledge_by_id(knowledge_id, db_path)
+
+    result = update_knowledge(
+        knowledge_id, "CHATGPT-01",
+        "New Title", "New content", "science", db_path
+    )
+
+    updated = get_knowledge_by_id(knowledge_id, db_path)
+
+    assert result is True
+    assert updated["title"] == "New Title"
+    assert updated["content"] == "New content"
+    assert updated["category"] == "science"
+    assert updated["agent_id"] == "CHATGPT-01"
+    assert updated["created_at"] == original["created_at"]
+    assert updated["updated_at"] >= original["updated_at"]
+
+
+def test_other_agent_cannot_update_knowledge(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    knowledge_id = save_knowledge(
+        "CHATGPT-01", "Original", "Original content",
+        "general", db_path
+    )
+
+    result = update_knowledge(
+        knowledge_id, "GEMINI-01",
+        "Changed", "Changed content", "science", db_path
+    )
+
+    item = get_knowledge_by_id(knowledge_id, db_path)
+
+    assert result is False
+    assert item["title"] == "Original"
+    assert item["content"] == "Original content"
+
+
+def test_update_missing_knowledge_returns_false(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    assert update_knowledge(
+        999, "CHATGPT-01", "Title", "Content",
+        "general", db_path
+    ) is False
+
+
+def test_update_missing_database_returns_false(tmp_path):
+    db_path = tmp_path / "missing.db"
+
+    assert update_knowledge(
+        1, "CHATGPT-01", "Title", "Content",
+        "general", db_path
+    ) is False
+
+
+@pytest.mark.parametrize(
+    "invalid_id",
+    [-1, 0, 1.5, "abc", True, False, None]
+)
+def test_update_rejects_invalid_knowledge_id(invalid_id):
+    with pytest.raises(ValueError):
+        update_knowledge(
+            invalid_id, "CHATGPT-01",
+            "Title", "Content", "general"
+        )
+
+
+# Knowledge Delete database tests
+
+def test_owner_can_delete_knowledge(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    knowledge_id = save_knowledge(
+        "CHATGPT-01", "Delete Me", "Delete this content",
+        "general", db_path
+    )
+
+    result = delete_knowledge(
+        knowledge_id, "CHATGPT-01", db_path
+    )
+
+    assert result is True
+    assert get_knowledge_by_id(knowledge_id, db_path) is None
+
+
+def test_other_agent_cannot_delete_knowledge(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    knowledge_id = save_knowledge(
+        "CHATGPT-01", "Keep Me", "Keep this content",
+        "general", db_path
+    )
+
+    result = delete_knowledge(
+        knowledge_id, "GEMINI-01", db_path
+    )
+
+    assert result is False
+    assert get_knowledge_by_id(knowledge_id, db_path) is not None
+
+
+def test_delete_missing_knowledge_returns_false(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    assert delete_knowledge(
+        999, "CHATGPT-01", db_path
+    ) is False
+
+
+def test_delete_missing_database_returns_false(tmp_path):
+    db_path = tmp_path / "missing.db"
+
+    assert delete_knowledge(
+        1, "CHATGPT-01", db_path
+    ) is False
+
+
+@pytest.mark.parametrize(
+    "invalid_id",
+    [-1, 0, 1.5, "abc", True, False, None]
+)
+def test_delete_rejects_invalid_knowledge_id(invalid_id):
+    with pytest.raises(ValueError):
+        delete_knowledge(invalid_id, "CHATGPT-01")
