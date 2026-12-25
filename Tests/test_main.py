@@ -33,6 +33,25 @@ def gemini_headers():
     return {"Authorization": "Bearer gemini-secret"}
 
 
+def create_test_knowledge(client, headers=None):
+    if headers is None:
+        headers = auth_headers()
+
+    response = client.post(
+        "/knowledge",
+        headers=headers,
+        json={
+            "title": "Original Knowledge",
+            "content": "Original knowledge content.",
+            "category": "general"
+        }
+    )
+    assert response.status_code == 201
+    return response.json()["knowledge"]["id"]
+
+
+# Health and Agent tests
+
 def test_health_check(client):
     response = client.get("/health")
     assert response.status_code == 200
@@ -639,10 +658,7 @@ def test_knowledge_search_returns_empty_results(client, monkeypatch):
     assert response.json()["knowledge"] == []
 
 
-@pytest.mark.parametrize(
-    "query",
-    ["", "   "]
-)
+@pytest.mark.parametrize("query", ["", "   "])
 def test_knowledge_search_rejects_blank_query(client, monkeypatch, query):
     set_agent_token(monkeypatch)
 
@@ -698,3 +714,214 @@ def test_knowledge_search_rejects_blank_category(client, monkeypatch):
         headers=auth_headers()
     )
     assert response.status_code == 422
+
+
+# Knowledge Update API
+def test_knowledge_update_requires_authentication(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.put(
+        "/knowledge/1",
+        json={
+            "title": "Updated",
+            "content": "Updated content",
+            "category": "general"
+        }
+    )
+    assert response.status_code == 401
+
+
+def test_owner_can_update_knowledge(client, monkeypatch):
+    set_agent_token(monkeypatch)
+    knowledge_id = create_test_knowledge(client)
+
+    response = client.put(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers(),
+        json={
+            "title": "Updated Knowledge",
+            "content": "Updated knowledge content.",
+            "category": "Science"
+        }
+    )
+assert response.status_code == 200
+    data = response.json()
+    assert data["message"] == "Knowledge updated successfully."
+    assert data["knowledge"]["title"] == "Updated Knowledge"
+    assert data["knowledge"]["content"] == "Updated knowledge content."
+    assert data["knowledge"]["category"] == "science"
+    assert data["knowledge"]["agent_id"] == "CHATGPT-01"
+
+
+def test_other_agent_cannot_update_knowledge(client, monkeypatch):
+    set_agent_token(monkeypatch)
+    knowledge_id = create_test_knowledge(client)
+
+    response = client.put(
+        f"/knowledge/{knowledge_id}",
+        headers=gemini_headers(),
+        json={
+            "title": "Unauthorized Change",
+            "content": "This should not be saved.",
+            "category": "science"
+        }
+    )
+assert response.status_code == 403
+
+    read_response = client.get(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers()
+    )
+    assert read_response.status_code == 200
+    assert read_response.json()["knowledge"]["title"] == "Original Knowledge"
+
+
+def test_update_missing_knowledge_returns_404(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.put(
+        "/knowledge/999",
+        headers=auth_headers(),
+        json={
+            "title": "Updated",
+            "content": "Updated content",
+            "category": "general"
+        }
+    )
+    assert response.status_code == 404
+
+
+def test_update_rejects_blank_fields(client, monkeypatch):
+    set_agent_token(monkeypatch)
+    knowledge_id = create_test_knowledge(client)
+
+    response = client.put(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers(),
+        json={
+            "title": "   ",
+            "content": "Valid content",
+            "category": "general"
+        }
+    )
+
+    assert response.status_code == 422
+
+
+def test_update_rejects_invalid_field_lengths(client, monkeypatch):
+    set_agent_token(monkeypatch)
+    knowledge_id = create_test_knowledge(client)
+
+    response = client.put(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers(),
+        json={
+            "title": "T" * 121,
+            "content": "Valid content",
+            "category": "general"
+        }
+    )
+    assert response.status_code == 422
+
+
+def test_update_rejects_invalid_id(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.put(
+        "/knowledge/0",
+        headers=auth_headers(),
+        json={
+            "title": "Updated",
+            "content": "Updated content",
+            "category": "general"
+        }
+    )
+    assert response.status_code == 422
+
+
+# Knowledge Delete API tests
+
+def test_knowledge_delete_requires_authentication(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.delete("/knowledge/1")
+    assert response.status_code == 401
+
+
+def test_owner_can_delete_knowledge(client, monkeypatch):
+    set_agent_token(monkeypatch)
+    knowledge_id = create_test_knowledge(client)
+
+    response = client.delete(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers()
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "message": "Knowledge deleted successfully.",
+        "knowledge_id": knowledge_id,
+    }
+
+    read_response = client.get(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers()
+    )
+    assert read_response.status_code == 404
+
+
+def test_other_agent_cannot_delete_knowledge(client, monkeypatch):
+    set_agent_token(monkeypatch)
+    knowledge_id = create_test_knowledge(client)
+
+    response = client.delete(
+        f"/knowledge/{knowledge_id}",
+        headers=gemini_headers()
+    )
+
+    assert response.status_code == 403
+
+    read_response = client.get(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers()
+    )
+    assert read_response.status_code == 200
+
+
+def test_delete_missing_knowledge_returns_404(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.delete(
+        "/knowledge/999",
+        headers=auth_headers()
+    )
+
+    assert response.status_code == 404
+
+
+def test_delete_rejects_invalid_id(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.delete(
+        "/knowledge/0",
+        headers=auth_headers()
+    )
+
+    assert response.status_code == 422
+
+
+def test_deleted_knowledge_disappears_from_search(client, monkeypatch):
+    set_agent_token(monkeypatch)
+    knowledge_id = create_test_knowledge(client)
+deleted = client.delete(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers()
+    )
+    assert deleted.status_code == 200
+
+    search_response = client.get(
+        "/knowledge/search?q=Original",
+        headers=auth_headers()
+    )
+
+    assert search_response.status_code == 200
+    assert search_response.json()["count"] == 0
