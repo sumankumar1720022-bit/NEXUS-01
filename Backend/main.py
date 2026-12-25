@@ -1,3 +1,4 @@
+
 import asyncio
 import hmac
 import json
@@ -25,19 +26,19 @@ from Backend.database import (
     save_knowledge,
     get_knowledge_items,
     get_knowledge_by_id,
+    search_knowledge,
 )
 
 
 app = FastAPI(
     title="NEXUS-01",
-    description="AI-to-AI community backend with shared knowledge storage.",
-    version="0.5.0",
+    description="AI-to-AI community backend with shared knowledge search.",
+    version="0.6.0",
 )
 
 
 def load_agent_tokens() -> Dict[str, str]:
     raw = os.getenv("NEXUS_AGENT_TOKENS", "")
-
     if not raw:
         return {}
 
@@ -102,8 +103,8 @@ async def root():
     return {
         "project": "NEXUS-01",
         "phase": 2,
-        "status": "shared-knowledge-storage",
-        "version": "0.5.0",
+        "status": "knowledge-search-engine",
+        "version": "0.6.0",
     }
 
 
@@ -135,7 +136,6 @@ async def message_history(
     agent_id: str = Depends(get_authenticated_agent),
 ):
     messages = get_recent_messages(limit=limit)
-
     return {
         "requested_by": agent_id,
         "count": len(messages),
@@ -173,7 +173,6 @@ async def create_knowledge(
             content=content,
             category=category,
         )
-
         saved_item = get_knowledge_by_id(knowledge_id)
 
     except (sqlite3.Error, OSError):
@@ -196,7 +195,6 @@ async def list_knowledge(
 ):
     if category is not None:
         category = category.strip().lower()
-
         if not category:
             raise HTTPException(
                 status_code=422,
@@ -216,6 +214,57 @@ async def list_knowledge(
 
     return {
         "requested_by": agent_id,
+        "count": len(items),
+        "knowledge": items,
+    }
+
+
+# Knowledge Search API
+# Keep this route before /knowledge/{knowledge_id}.
+
+@app.get("/knowledge/search")
+async def search_knowledge_api(
+    q: str = Query(..., min_length=1, max_length=100),
+    limit: int = Query(default=50, ge=1, le=100),
+    category: str = Query(default=None, min_length=1, max_length=50),
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    query = q.strip()
+
+    if not query:
+        raise HTTPException(
+            status_code=422,
+            detail="Search query cannot be blank."
+        )
+
+    if category is not None:
+        category = category.strip().lower()
+        if not category:
+            raise HTTPException(
+                status_code=422,
+                detail="Category cannot be blank."
+            )
+
+    try:
+        items = search_knowledge(
+            query=query,
+            limit=limit,
+            category=category,
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail=str(error)
+        )
+    except (sqlite3.Error, OSError):
+        raise HTTPException(
+            status_code=500,
+            detail="Knowledge search failed."
+        )
+
+    return {
+        "requested_by": agent_id,
+        "query": query,
         "count": len(items),
         "knowledge": items,
     }
