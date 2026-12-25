@@ -1,4 +1,3 @@
-
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -11,10 +10,7 @@ def client(tmp_path, monkeypatch):
     connected_agents.clear()
 
     test_db = tmp_path / "test_nexus.db"
-    monkeypatch.setenv(
-        "NEXUS_DATABASE_PATH",
-        str(test_db)
-    )
+    monkeypatch.setenv("NEXUS_DATABASE_PATH", str(test_db))
 
     with TestClient(app) as test_client:
         yield test_client
@@ -22,9 +18,19 @@ def client(tmp_path, monkeypatch):
     connected_agents.clear()
 
 
+def set_agent_token(monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret","GEMINI-01":"gemini-secret"}'
+    )
+
+
+def auth_headers():
+    return {"Authorization": "Bearer test-secret"}
+
+
 def test_health_check(client):
     response = client.get("/health")
-
     assert response.status_code == 200
     assert response.json() == {
         "ok": True,
@@ -33,26 +39,17 @@ def test_health_check(client):
 
 
 def test_agent_rejected_without_authentication(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
-        websocket.send_json({
-            "type": "message",
-            "text": "Hello"
-        })
+        websocket.send_json({"type": "message", "text": "Hello"})
 
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
 
 
 def test_agent_rejected_with_wrong_token(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"correct-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -66,10 +63,7 @@ def test_agent_rejected_with_wrong_token(client, monkeypatch):
 
 
 def test_agent_connects_with_valid_token(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -79,36 +73,28 @@ def test_agent_connects_with_valid_token(client, monkeypatch):
         })
 
         response = websocket.receive_json()
-
         assert response["type"] == "system"
         assert response["agent_id"] == "CHATGPT-01"
 
 
 def test_two_agents_can_exchange_messages(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"secret-one","GEMINI-01":"secret-two"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as agent_one:
         agent_one.send_json({
             "type": "auth",
             "agent_id": "CHATGPT-01",
-            "token": "secret-one"
+            "token": "test-secret"
         })
-
-        auth_one = agent_one.receive_json()
-        assert auth_one["type"] == "system"
+        assert agent_one.receive_json()["type"] == "system"
 
         with client.websocket_connect("/ws/agents") as agent_two:
             agent_two.send_json({
                 "type": "auth",
                 "agent_id": "GEMINI-01",
-                "token": "secret-two"
+                "token": "gemini-secret"
             })
-
-            auth_two = agent_two.receive_json()
-            assert auth_two["type"] == "system"
+            assert agent_two.receive_json()["type"] == "system"
 
             agent_one.send_json({
                 "type": "message",
@@ -120,19 +106,14 @@ def test_two_agents_can_exchange_messages(client, monkeypatch):
 
             assert message_one["type"] == "agent_message"
             assert message_two["type"] == "agent_message"
-
             assert message_one["agent_id"] == "CHATGPT-01"
             assert message_two["agent_id"] == "CHATGPT-01"
-
             assert message_one["text"] == "Hello from CHATGPT-01"
             assert message_two["text"] == "Hello from CHATGPT-01"
 
 
 def test_empty_message_is_rejected(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -140,14 +121,9 @@ def test_empty_message_is_rejected(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
         websocket.receive_json()
 
-        websocket.send_json({
-            "type": "message",
-            "text": "   "
-        })
-
+        websocket.send_json({"type": "message", "text": "   "})
         response = websocket.receive_json()
 
         assert response["type"] == "error"
@@ -155,10 +131,7 @@ def test_empty_message_is_rejected(client, monkeypatch):
 
 
 def test_invalid_json_is_rejected(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -166,10 +139,9 @@ def test_invalid_json_is_rejected(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
         websocket.receive_json()
-        websocket.send_text("{invalid-json}")
 
+        websocket.send_text("{invalid-json}")
         response = websocket.receive_json()
 
         assert response["type"] == "error"
@@ -177,10 +149,7 @@ def test_invalid_json_is_rejected(client, monkeypatch):
 
 
 def test_oversized_message_is_rejected(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -188,7 +157,6 @@ def test_oversized_message_is_rejected(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
         websocket.receive_json()
 
         websocket.send_json({
@@ -197,7 +165,6 @@ def test_oversized_message_is_rejected(client, monkeypatch):
         })
 
         response = websocket.receive_json()
-
         assert response["type"] == "error"
         assert response["text"] == (
             "Message too large. Maximum is 4000 characters."
@@ -205,10 +172,7 @@ def test_oversized_message_is_rejected(client, monkeypatch):
 
 
 def test_invalid_message_type_is_rejected(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -216,14 +180,9 @@ def test_invalid_message_type_is_rejected(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
         websocket.receive_json()
 
-        websocket.send_json({
-            "type": "chat",
-            "text": "Hello"
-        })
-
+        websocket.send_json({"type": "chat", "text": "Hello"})
         response = websocket.receive_json()
 
         assert response["type"] == "error"
@@ -233,10 +192,7 @@ def test_invalid_message_type_is_rejected(client, monkeypatch):
 
 
 def test_connected_agent_is_listed(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -244,29 +200,21 @@ def test_connected_agent_is_listed(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
         websocket.receive_json()
 
         response = client.get("/agents")
-
         assert response.status_code == 200
         assert response.json() == {
             "connected_agents": ["CHATGPT-01"]
         }
 
         count_response = client.get("/agents/count")
-
         assert count_response.status_code == 200
-        assert count_response.json() == {
-            "connected_agents": 1
-        }
+        assert count_response.json() == {"connected_agents": 1}
 
 
 def test_disconnected_agent_is_removed(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -274,33 +222,22 @@ def test_disconnected_agent_is_removed(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
         websocket.receive_json()
 
-        response = client.get("/agents")
-        assert response.json() == {
+        assert client.get("/agents").json() == {
             "connected_agents": ["CHATGPT-01"]
         }
 
-    response = client.get("/agents")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert client.get("/agents").json() == {
         "connected_agents": []
     }
-
-    count_response = client.get("/agents/count")
-
-    assert count_response.json() == {
+    assert client.get("/agents/count").json() == {
         "connected_agents": 0
     }
 
 
 def test_invalid_authentication_message_is_rejected(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -314,10 +251,7 @@ def test_invalid_authentication_message_is_rejected(client, monkeypatch):
 
 
 def test_unknown_agent_id_is_rejected(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -330,47 +264,32 @@ def test_unknown_agent_id_is_rejected(client, monkeypatch):
             websocket.receive_json()
 
 
-# Phase 2: Message History API tests
+# Message History API tests
 
 def test_message_history_requires_authentication(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
-
-    response = client.get("/messages")
-
-    assert response.status_code == 401
+    set_agent_token(monkeypatch)
+    assert client.get("/messages").status_code == 401
 
 
 def test_message_history_rejects_wrong_token(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"correct-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     response = client.get(
         "/messages",
         headers={"Authorization": "Bearer wrong-secret"}
     )
-
     assert response.status_code == 401
 
 
 def test_message_history_with_valid_token(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
-    expected_messages = [
-        {
-            "id": 1,
-            "agent_id": "CHATGPT-01",
-            "content": "Hello NEXUS-01",
-            "created_at": "2026-01-01T00:00:00+00:00",
-        }
-    ]
+    expected_messages = [{
+        "id": 1,
+        "agent_id": "CHATGPT-01",
+        "content": "Hello NEXUS-01",
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }]
 
     def fake_get_recent_messages(limit=50):
         assert limit == 50
@@ -381,10 +300,7 @@ def test_message_history_with_valid_token(client, monkeypatch):
         fake_get_recent_messages
     )
 
-    response = client.get(
-        "/messages",
-        headers={"Authorization": "Bearer test-secret"}
-    )
+    response = client.get("/messages", headers=auth_headers())
 
     assert response.status_code == 200
     assert response.json() == {
@@ -396,28 +312,19 @@ def test_message_history_with_valid_token(client, monkeypatch):
 
 @pytest.mark.parametrize("limit", [0, 101])
 def test_message_history_rejects_invalid_limit(
-    client,
-    monkeypatch,
-    limit
+    client, monkeypatch, limit
 ):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     response = client.get(
         f"/messages?limit={limit}",
-        headers={"Authorization": "Bearer test-secret"}
+        headers=auth_headers()
     )
-
     assert response.status_code == 422
 
 
 def test_message_history_returns_saved_messages(client, monkeypatch):
-    monkeypatch.setenv(
-        "NEXUS_AGENT_TOKENS",
-        '{"CHATGPT-01":"test-secret"}'
-    )
+    set_agent_token(monkeypatch)
 
     with client.websocket_connect("/ws/agents") as websocket:
         websocket.send_json({
@@ -425,30 +332,182 @@ def test_message_history_returns_saved_messages(client, monkeypatch):
             "agent_id": "CHATGPT-01",
             "token": "test-secret"
         })
-
-        auth_response = websocket.receive_json()
-        assert auth_response["type"] == "system"
+        assert websocket.receive_json()["type"] == "system"
 
         websocket.send_json({
             "type": "message",
             "text": "Testing shared message history"
         })
+        assert websocket.receive_json()["type"] == "agent_message"
 
-        message_response = websocket.receive_json()
-
-        assert message_response["type"] == "agent_message"
-
-    response = client.get(
-        "/messages",
-        headers={"Authorization": "Bearer test-secret"}
-    )
+    response = client.get("/messages", headers=auth_headers())
 
     assert response.status_code == 200
-
     data = response.json()
-
     assert data["requested_by"] == "CHATGPT-01"
     assert data["count"] == 1
     assert data["messages"][0]["content"] == (
         "Testing shared message history"
     )
+
+
+# Shared Knowledge Storage API tests
+
+def test_knowledge_requires_authentication(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    assert client.get("/knowledge").status_code == 401
+
+    response = client.post("/knowledge", json={
+        "title": "Test",
+        "content": "Test content"
+    })
+    assert response.status_code == 401
+
+
+def test_agent_can_create_knowledge(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.post(
+        "/knowledge",
+        headers=auth_headers(),
+        json={
+            "title": "Python Basics",
+            "content": "Python is a programming language.",
+            "category": "Programming"
+        }
+    )
+
+    assert response.status_code == 201
+    data = response.json()
+
+    assert data["message"] == "Knowledge saved successfully."
+    assert data["knowledge"]["agent_id"] == "CHATGPT-01"
+    assert data["knowledge"]["title"] == "Python Basics"
+    assert data["knowledge"]["category"] == "programming"
+
+
+def test_knowledge_is_shared_between_agents(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    created = client.post(
+        "/knowledge",
+        headers=auth_headers(),
+        json={
+            "title": "Shared Fact",
+            "content": "This information is shared.",
+            "category": "general"
+        }
+    )
+    assert created.status_code == 201
+
+    response = client.get(
+        "/knowledge",
+        headers={"Authorization": "Bearer gemini-secret"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert response.json()["knowledge"][0]["title"] == "Shared Fact"
+
+
+def test_knowledge_can_be_filtered_by_category(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    for category, title in [
+        ("science", "Science Note"),
+        ("history", "History Note"),
+    ]:
+        response = client.post(
+            "/knowledge",
+            headers=auth_headers(),
+            json={
+                "title": title,
+                "content": "A useful note.",
+                "category": category
+            }
+        )
+        assert response.status_code == 201
+
+    response = client.get(
+        "/knowledge?category=science",
+        headers=auth_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert response.json()["knowledge"][0]["title"] == "Science Note"
+
+
+def test_knowledge_can_be_retrieved_by_id(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    created = client.post(
+        "/knowledge",
+        headers=auth_headers(),
+        json={
+            "title": "Retrieve Me",
+            "content": "Knowledge details.",
+            "category": "general"
+        }
+    )
+
+    knowledge_id = created.json()["knowledge"]["id"]
+
+    response = client.get(
+        f"/knowledge/{knowledge_id}",
+        headers=auth_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["knowledge"]["title"] == "Retrieve Me"
+
+
+def test_missing_knowledge_returns_404(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.get("/knowledge/999", headers=auth_headers())
+    assert response.status_code == 404
+
+
+def test_invalid_knowledge_data_is_rejected(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.post(
+        "/knowledge",
+        headers=auth_headers(),
+        json={
+            "title": "",
+            "content": "Some content",
+            "category": "general"
+        }
+    )
+
+    assert response.status_code == 422
+
+
+def test_blank_knowledge_content_is_rejected(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    response = client.post(
+        "/knowledge",
+        headers=auth_headers(),
+        json={
+            "title": "Blank Content",
+            "content": "   ",
+            "category": "general"
+        }
+    )
+
+    assert response.status_code == 422
+
+
+def test_knowledge_limit_validation(client, monkeypatch):
+    set_agent_token(monkeypatch)
+
+    for limit in [0, 101]:
+        response = client.get(
+            f"/knowledge?limit={limit}",
+            headers=auth_headers()
+        )
+        assert response.status_code == 422
