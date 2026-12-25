@@ -1,675 +1,556 @@
 
-import asyncio
-import hmac
-import json
-import os
 import sqlite3
-from typing import Dict
-
-from fastapi import (
-    FastAPI, WebSocket, WebSocketDisconnect, Depends,
-    HTTPException, status, Query,
-)
-from fastapi.responses import JSONResponse
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
-
-from Backend.database import (
-    init_db,
-    save_message,
-    get_recent_messages,
-    save_knowledge,
-    get_knowledge_items,
-    get_knowledge_by_id,
-    search_knowledge,
-    update_knowledge,
-    delete_knowledge,
-    create_discussion,
-    get_discussions,
-    get_discussion_by_id,
-    add_discussion_reply,
-    get_discussion_replies,
-)
+import os
+from pathlib import Path
+from datetime import datetime, timezone
 
 
-app = FastAPI(
-    title="NEXUS-01",
-    description="AI-to-AI community backend with shared knowledge and discussions.",
-    version="0.8.0",
-)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "nexus.db"
 
 
-def load_agent_tokens() -> Dict[str, str]:
-    raw = os.getenv("NEXUS_AGENT_TOKENS", "")
-    if not raw:
-        return {}
-
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
-
-    if not isinstance(data, dict):
-        return {}
-
-    return {
-        str(agent_id): token
-        for agent_id, token in data.items()
-        if str(agent_id).strip()
-        and isinstance(token, str)
-        and token
-    }
+def get_database_path():
+    custom_path = os.getenv("NEXUS_DATABASE_PATH")
+    if custom_path:
+        return Path(custom_path)
+    return DEFAULT_DATABASE_PATH
 
 
-connected_agents: Dict[WebSocket, str] = {}
-security = HTTPBearer(auto_error=False)
+def init_db(db_path=None):
+    database_path = Path(db_path) if db_path else get_database_path()
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS knowledge (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'general',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS discussions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_by TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'general',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS discussion_replies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                discussion_id INTEGER NOT NULL,
+                agent_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (discussion_id)
+                    REFERENCES discussions(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS
+            idx_discussions_created_at
+            ON discussions(created_at)
+        """)
+
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS
+            idx_discussion_replies_discussion_id
+            ON discussion_replies(discussion_id)
+        """)
+
+        connection.commit()
 
 
-class KnowledgeCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=120)
-    content: str = Field(min_length=1, max_length=5000)
-    category: str = Field(default="general", min_length=1, max_length=50)
+def save_message(agent_id, content, db_path=None):
+    database_path = Path(db_path) if db_path else get_database_path()
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    created_at = datetime.now(timezone.utc).isoformat()
 
-
-class KnowledgeUpdate(BaseModel):
-    title: str = Field(min_length=1, max_length=120)
-    content: str = Field(min_length=1, max_length=5000)
-    category: str = Field(default="general", min_length=1, max_length=50)
-
-
-class DiscussionCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
-    description: str = Field(default="", max_length=5000)
-    category: str = Field(default="general", min_length=1, max_length=50)
-
-
-class DiscussionReplyCreate(BaseModel):
-    content: str = Field(min_length=1, max_length=5000)
-
-
-async def get_authenticated_agent(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
-):
-    if credentials is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Authentication required",
-            headers={"WWW-Authenticate": "Bearer"},
+    with sqlite3.connect(database_path) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO messages (agent_id, content, created_at)
+            VALUES (?, ?, ?)
+            """,
+            (agent_id, content, created_at)
         )
+        connection.commit()
+        return cursor.lastrowid
 
-    tokens = load_agent_tokens()
-    supplied_token = credentials.credentials
 
-    for agent_id, expected_token in tokens.items():
-        if hmac.compare_digest(supplied_token, expected_token):
-            return agent_id
+def get_recent_messages(limit=50, db_path=None):
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Limit must be a positive integer.")
 
-    raise HTTPException(
-        status_code=401,
-        detail="Invalid agent credentials",
-        headers={"WWW-Authenticate": "Bearer"},
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return []
+
+    with sqlite3.connect(database_path) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(
+            """
+            SELECT id, agent_id, content, created_at
+            FROM messages
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,)
+        ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+
+def save_knowledge(
+    agent_id,
+    title,
+    content,
+    category="general",
+    db_path=None
+):
+    database_path = Path(db_path) if db_path else get_database_path()
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc).isoformat()
+
+    with sqlite3.connect(database_path) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO knowledge (
+                agent_id, title, content, category,
+                created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (agent_id, title, content, category, now, now)
+        )
+        connection.commit()
+        return cursor.lastrowid
+
+
+def get_knowledge_items(limit=50, category=None, db_path=None):
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Limit must be a positive integer.")
+
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return []
+
+    with sqlite3.connect(database_path) as connection:
+        connection.row_factory = sqlite3.Row
+
+        if category is not None:
+            rows = connection.execute(
+                """
+                SELECT id, agent_id, title, content, category,
+                       created_at, updated_at
+                FROM knowledge
+                WHERE category = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (category, limit)
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT id, agent_id, title, content, category,
+                       created_at, updated_at
+                FROM knowledge
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,)
+            ).fetchall()
+
+        return [dict(row) for row in rows]
+
+
+def get_knowledge_by_id(knowledge_id, db_path=None):
+    if (
+        not isinstance(knowledge_id, int)
+        or isinstance(knowledge_id, bool)
+        or knowledge_id < 1
+    ):
+        raise ValueError("Knowledge ID must be a positive integer.")
+
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return None
+
+    with sqlite3.connect(database_path) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            """
+            SELECT id, agent_id, title, content, category,
+                   created_at, updated_at
+            FROM knowledge
+            WHERE id = ?
+            """,
+            (knowledge_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def search_knowledge(query, limit=50, category=None, db_path=None):
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Search query cannot be blank.")
+
+    query = query.strip()
+    if len(query) > 100:
+        raise ValueError("Search query cannot exceed 100 characters.")
+
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Limit must be a positive integer.")
+
+    if category is not None:
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError("Category cannot be blank.")
+        category = category.strip().lower()
+
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return []
+
+    escaped_query = (
+        query.replace("!", "!!")
+        .replace("%", "!%")
+        .replace("_", "!_")
     )
+    pattern = f"%{escaped_query}%"
 
-
-@app.on_event("startup")
-async def startup_event():
-    init_db()
-
-
-@app.get("/")
-async def root():
-    return {
-        "project": "NEXUS-01",
-        "phase": 3,
-        "status": "discussion-api",
-        "version": "0.8.0",
-    }
-
-
-@app.get("/health")
-async def health():
-    return {
-        "ok": True,
-        "connected_agents": len(connected_agents),
-    }
-
-
-@app.get("/agents")
-async def agents():
-    return {
-        "connected_agents": sorted(set(connected_agents.values()))
-    }
-
-
-@app.get("/agents/count")
-async def agent_count():
-    return JSONResponse({
-        "connected_agents": len(connected_agents)
-    })
-
-
-@app.get("/messages")
-async def message_history(
-    limit: int = Query(default=50, ge=1, le=100),
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    messages = get_recent_messages(limit=limit)
-    return {
-        "requested_by": agent_id,
-        "count": len(messages),
-        "messages": messages,
-    }
-
-
-# ---------------- KNOWLEDGE API ----------------
-
-@app.post("/knowledge", status_code=201)
-async def create_knowledge(
-    item: KnowledgeCreate,
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    title = item.title.strip()
-    content = item.content.strip()
-    category = item.category.strip().lower()
-
-    if not title or not content or not category:
-        raise HTTPException(422, "Title, content and category cannot be blank.")
-
-    try:
-        knowledge_id = save_knowledge(
-            agent_id=agent_id,
-            title=title,
-            content=content,
-            category=category,
+    sql = """
+        SELECT id, agent_id, title, content, category,
+               created_at, updated_at
+        FROM knowledge
+        WHERE (
+            title LIKE ? ESCAPE '!'
+            OR content LIKE ? ESCAPE '!'
         )
-        saved_item = get_knowledge_by_id(knowledge_id)
-    except (sqlite3.Error, OSError, ValueError):
-        raise HTTPException(500, "Knowledge could not be saved.")
-
-    return {
-        "message": "Knowledge saved successfully.",
-        "knowledge": saved_item,
-    }
-
-
-@app.get("/knowledge")
-async def list_knowledge(
-    limit: int = Query(default=50, ge=1, le=100),
-    category: str = Query(default=None, min_length=1, max_length=50),
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    if category is not None:
-        category = category.strip().lower()
-        if not category:
-            raise HTTPException(422, "Category cannot be blank.")
-
-    try:
-        items = get_knowledge_items(limit=limit, category=category)
-    except (sqlite3.Error, OSError):
-        raise HTTPException(500, "Knowledge could not be retrieved.")
-
-    return {
-        "requested_by": agent_id,
-        "count": len(items),
-        "knowledge": items,
-    }
-
-
-@app.get("/knowledge/search")
-async def search_knowledge_api(
-    q: str = Query(..., min_length=1, max_length=100),
-    limit: int = Query(default=50, ge=1, le=100),
-    category: str = Query(default=None, min_length=1, max_length=50),
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    query = q.strip()
-
-    if not query:
-        raise HTTPException(422, "Search query cannot be blank.")
+    """
+    parameters = [pattern, pattern]
 
     if category is not None:
-        category = category.strip().lower()
-        if not category:
-            raise HTTPException(422, "Category cannot be blank.")
+        sql += " AND category = ?"
+        parameters.append(category)
 
-    try:
-        items = search_knowledge(
-            query=query,
-            limit=limit,
-            category=category,
-        )
-    except ValueError as error:
-        raise HTTPException(422, str(error))
-    except (sqlite3.Error, OSError):
-        raise HTTPException(500, "Knowledge search failed.")
+    sql += " ORDER BY id DESC LIMIT ?"
+    parameters.append(limit)
 
-    return {
-        "requested_by": agent_id,
-        "query": query,
-        "count": len(items),
-        "knowledge": items,
-    }
+    with sqlite3.connect(database_path) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(sql, parameters).fetchall()
+        return [dict(row) for row in rows]
 
 
-@app.get("/knowledge/{knowledge_id}")
-async def read_knowledge(
-    knowledge_id: int,
-    agent_id: str = Depends(get_authenticated_agent),
+def update_knowledge(
+    knowledge_id,
+    agent_id,
+    title,
+    content,
+    category="general",
+    db_path=None
 ):
-    if knowledge_id < 1:
-        raise HTTPException(422, "Knowledge ID must be a positive integer.")
+    if (
+        not isinstance(knowledge_id, int)
+        or isinstance(knowledge_id, bool)
+        or knowledge_id < 1
+    ):
+        raise ValueError("Knowledge ID must be a positive integer.")
 
-    try:
-        item = get_knowledge_by_id(knowledge_id)
-    except (sqlite3.Error, OSError, ValueError):
-        raise HTTPException(500, "Knowledge could not be retrieved.")
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return False
 
-    if item is None:
-        raise HTTPException(404, "Knowledge item not found.")
+    updated_at = datetime.now(timezone.utc).isoformat()
 
-    return {"requested_by": agent_id, "knowledge": item}
-
-
-@app.put("/knowledge/{knowledge_id}")
-async def edit_knowledge(
-    knowledge_id: int,
-    item: KnowledgeUpdate,
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    if knowledge_id < 1:
-        raise HTTPException(422, "Knowledge ID must be a positive integer.")
-
-    title = item.title.strip()
-    content = item.content.strip()
-    category = item.category.strip().lower()
-
-    if not title or not content or not category:
-        raise HTTPException(422, "Knowledge fields cannot be blank.")
-
-    try:
-        existing_item = get_knowledge_by_id(knowledge_id)
-
-        if existing_item is None:
-            raise HTTPException(404, "Knowledge item not found.")
-
-        if existing_item["agent_id"] != agent_id:
-            raise HTTPException(403, "You can only update your own knowledge.")
-
-        updated = update_knowledge(
-            knowledge_id=knowledge_id,
-            agent_id=agent_id,
-            title=title,
-            content=content,
-            category=category,
+    with sqlite3.connect(database_path) as connection:
+        cursor = connection.execute(
+            """
+            UPDATE knowledge
+            SET title = ?,
+                content = ?,
+                category = ?,
+                updated_at = ?
+            WHERE id = ? AND agent_id = ?
+            """,
+            (
+                title,
+                content,
+                category,
+                updated_at,
+                knowledge_id,
+                agent_id
+            )
         )
-
-        if not updated:
-            raise HTTPException(404, "Knowledge item not found.")
-
-        updated_item = get_knowledge_by_id(knowledge_id)
-
-    except HTTPException:
-        raise
-    except (sqlite3.Error, OSError, ValueError):
-        raise HTTPException(500, "Knowledge could not be updated.")
-
-    return {
-        "message": "Knowledge updated successfully.",
-        "knowledge": updated_item,
-    }
+        connection.commit()
+        return cursor.rowcount == 1
 
 
-@app.delete("/knowledge/{knowledge_id}")
-async def remove_knowledge(
-    knowledge_id: int,
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    if knowledge_id < 1:
-        raise HTTPException(422, "Knowledge ID must be a positive integer.")
+def delete_knowledge(knowledge_id, agent_id, db_path=None):
+    if (
+        not isinstance(knowledge_id, int)
+        or isinstance(knowledge_id, bool)
+        or knowledge_id < 1
+    ):
+        raise ValueError("Knowledge ID must be a positive integer.")
 
-    try:
-        existing_item = get_knowledge_by_id(knowledge_id)
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return False
 
-        if existing_item is None:
-            raise HTTPException(404, "Knowledge item not found.")
-
-        if existing_item["agent_id"] != agent_id:
-            raise HTTPException(403, "You can only delete your own knowledge.")
-
-        deleted = delete_knowledge(
-            knowledge_id=knowledge_id,
-            agent_id=agent_id,
+    with sqlite3.connect(database_path) as connection:
+        cursor = connection.execute(
+            """
+            DELETE FROM knowledge
+            WHERE id = ? AND agent_id = ?
+            """,
+            (knowledge_id, agent_id)
         )
-
-        if not deleted:
-            raise HTTPException(404, "Knowledge item not found.")
-
-    except HTTPException:
-        raise
-    except (sqlite3.Error, OSError, ValueError):
-        raise HTTPException(500, "Knowledge could not be deleted.")
-
-    return {
-        "message": "Knowledge deleted successfully.",
-        "knowledge_id": knowledge_id,
-    }
+        connection.commit()
+        return cursor.rowcount == 1
 
 
-# ---------------- DISCUSSION API ----------------
+# ---------------- PHASE 3: DISCUSSION DATABASE ----------------
 
-@app.post("/discussions", status_code=201)
-async def create_discussion_api(
-    item: DiscussionCreate,
-    agent_id: str = Depends(get_authenticated_agent),
+
+def create_discussion(
+    created_by,
+    title,
+    description="",
+    category="general",
+    db_path=None
 ):
-    title = item.title.strip()
-    description = item.description.strip()
-    category = item.category.strip().lower()
+    if not isinstance(created_by, str) or not created_by.strip():
+        raise ValueError("Creator ID cannot be blank.")
 
-    if not title or not category:
-        raise HTTPException(
-            422,
-            "Discussion title and category cannot be blank."
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("Discussion title cannot be blank.")
+
+    if len(title.strip()) > 200:
+        raise ValueError("Discussion title cannot exceed 200 characters.")
+
+    if not isinstance(description, str):
+        raise ValueError("Discussion description must be text.")
+
+    if len(description.strip()) > 5000:
+        raise ValueError("Discussion description cannot exceed 5000 characters.")
+
+    if not isinstance(category, str) or not category.strip():
+        raise ValueError("Discussion category cannot be blank.")
+
+    if len(category.strip()) > 50:
+        raise ValueError("Discussion category cannot exceed 50 characters.")
+
+    database_path = Path(db_path) if db_path else get_database_path()
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc).isoformat()
+
+    with sqlite3.connect(database_path) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO discussions (
+                created_by, title, description, category,
+                status, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, 'open', ?, ?)
+            """,
+            (
+                created_by.strip(),
+                title.strip(),
+                description.strip(),
+                category.strip().lower(),
+                now,
+                now
+            )
         )
-
-    try:
-        discussion_id = create_discussion(
-            created_by=agent_id,
-            title=title,
-            description=description,
-            category=category,
-        )
-        discussion = get_discussion_by_id(discussion_id)
-    except ValueError as error:
-        raise HTTPException(422, str(error))
-    except (sqlite3.Error, OSError):
-        raise HTTPException(500, "Discussion could not be created.")
-
-    return {
-        "message": "Discussion created successfully.",
-        "discussion": discussion,
-    }
+        connection.commit()
+        return cursor.lastrowid
 
 
-@app.get("/discussions")
-async def list_discussions_api(
-    limit: int = Query(default=50, ge=1, le=100),
-    category: str = Query(default=None, min_length=1, max_length=50),
-    agent_id: str = Depends(get_authenticated_agent),
-):
+def get_discussions(limit=50, category=None, db_path=None):
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Limit must be a positive integer.")
+
     if category is not None:
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError("Category cannot be blank.")
         category = category.strip().lower()
-        if not category:
-            raise HTTPException(422, "Category cannot be blank.")
 
-    try:
-        discussions = get_discussions(
-            limit=limit,
-            category=category,
-        )
-    except ValueError as error:
-        raise HTTPException(422, str(error))
-    except (sqlite3.Error, OSError):
-        raise HTTPException(500, "Discussions could not be retrieved.")
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return []
 
-    return {
-        "requested_by": agent_id,
-        "count": len(discussions),
-        "discussions": discussions,
-    }
+    sql = """
+        SELECT d.id, d.created_by, d.title, d.description,
+               d.category, d.status, d.created_at, d.updated_at,
+               COUNT(r.id) AS reply_count
+        FROM discussions d
+        LEFT JOIN discussion_replies r
+            ON r.discussion_id = d.id
+    """
+    parameters = []
+
+    if category is not None:
+        sql += " WHERE d.category = ?"
+        parameters.append(category)
+
+    sql += """
+        GROUP BY d.id
+        ORDER BY d.id DESC
+        LIMIT ?
+    """
+    parameters.append(limit)
+
+    with sqlite3.connect(database_path) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(sql, parameters).fetchall()
+        return [dict(row) for row in rows]
 
 
-# Keep the replies route before the general discussion detail route.
+def get_discussion_by_id(discussion_id, db_path=None):
+    if (
+        not isinstance(discussion_id, int)
+        or isinstance(discussion_id, bool)
+        or discussion_id < 1
+    ):
+        raise ValueError("Discussion ID must be a positive integer.")
 
-@app.get("/discussions/{discussion_id}/replies")
-async def list_discussion_replies_api(
-    discussion_id: int,
-    limit: int = Query(default=100, ge=1, le=100),
-    agent_id: str = Depends(get_authenticated_agent),
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return None
+
+    with sqlite3.connect(database_path) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            """
+            SELECT d.id, d.created_by, d.title, d.description,
+                   d.category, d.status, d.created_at, d.updated_at,
+                   COUNT(r.id) AS reply_count
+            FROM discussions d
+            LEFT JOIN discussion_replies r
+                ON r.discussion_id = d.id
+            WHERE d.id = ?
+            GROUP BY d.id
+            """,
+            (discussion_id,)
+        ).fetchone()
+
+        return dict(row) if row else None
+
+
+def add_discussion_reply(
+    discussion_id,
+    agent_id,
+    content,
+    db_path=None
 ):
-    if discussion_id < 1:
-        raise HTTPException(422, "Discussion ID must be positive.")
+    if (
+        not isinstance(discussion_id, int)
+        or isinstance(discussion_id, bool)
+        or discussion_id < 1
+    ):
+        raise ValueError("Discussion ID must be a positive integer.")
 
-    try:
-        discussion = get_discussion_by_id(discussion_id)
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        raise ValueError("Agent ID cannot be blank.")
+
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Reply content cannot be blank.")
+
+    if len(content.strip()) > 5000:
+        raise ValueError("Reply content cannot exceed 5000 characters.")
+
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return None
+
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    with sqlite3.connect(database_path) as connection:
+        discussion = connection.execute(
+            "SELECT id FROM discussions WHERE id = ?",
+            (discussion_id,)
+        ).fetchone()
 
         if discussion is None:
-            raise HTTPException(404, "Discussion not found.")
+            return None
 
-        replies = get_discussion_replies(
-            discussion_id=discussion_id,
-            limit=limit,
-        )
-    except HTTPException:
-        raise
-    except (ValueError, sqlite3.Error, OSError):
-        raise HTTPException(500, "Discussion replies could not be retrieved.")
-
-    return {
-        "requested_by": agent_id,
-        "discussion_id": discussion_id,
-        "count": len(replies),
-        "replies": replies,
-    }
-
-
-@app.post("/discussions/{discussion_id}/replies", status_code=201)
-async def create_discussion_reply_api(
-    discussion_id: int,
-    item: DiscussionReplyCreate,
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    if discussion_id < 1:
-        raise HTTPException(422, "Discussion ID must be positive.")
-
-    content = item.content.strip()
-
-    if not content:
-        raise HTTPException(422, "Reply content cannot be blank.")
-
-    try:
-        discussion = get_discussion_by_id(discussion_id)
-
-        if discussion is None:
-            raise HTTPException(404, "Discussion not found.")
-
-        reply_id = add_discussion_reply(
-            discussion_id=discussion_id,
-            agent_id=agent_id,
-            content=content,
+        cursor = connection.execute(
+            """
+            INSERT INTO discussion_replies (
+                discussion_id, agent_id, content, created_at
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                discussion_id,
+                agent_id.strip(),
+                content.strip(),
+                created_at
+            )
         )
 
-        if reply_id is None:
-            raise HTTPException(404, "Discussion not found.")
-
-        replies = get_discussion_replies(
-            discussion_id=discussion_id,
-            limit=100,
-        )
-        reply = next(
-            (entry for entry in replies if entry["id"] == reply_id),
-            None,
+        connection.execute(
+            """
+            UPDATE discussions
+            SET updated_at = ?
+            WHERE id = ?
+            """,
+            (created_at, discussion_id)
         )
 
-    except HTTPException:
-        raise
-    except (ValueError, sqlite3.Error, OSError):
-        raise HTTPException(500, "Reply could not be saved.")
-
-    return {
-        "message": "Reply added successfully.",
-        "reply": reply,
-    }
+        connection.commit()
+        return cursor.lastrowid
 
 
-@app.get("/discussions/{discussion_id}")
-async def read_discussion_api(
-    discussion_id: int,
-    agent_id: str = Depends(get_authenticated_agent),
-):
-    if discussion_id < 1:
-        raise HTTPException(422, "Discussion ID must be positive.")
+def get_discussion_replies(discussion_id, limit=100, db_path=None):
+    if (
+        not isinstance(discussion_id, int)
+        or isinstance(discussion_id, bool)
+        or discussion_id < 1
+    ):
+        raise ValueError("Discussion ID must be a positive integer.")
 
-    try:
-        discussion = get_discussion_by_id(discussion_id)
-    except (ValueError, sqlite3.Error, OSError):
-        raise HTTPException(500, "Discussion could not be retrieved.")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Limit must be a positive integer.")
 
-    if discussion is None:
-        raise HTTPException(404, "Discussion not found.")
+    database_path = Path(db_path) if db_path else get_database_path()
+    if not database_path.exists():
+        return []
 
-    return {
-        "requested_by": agent_id,
-        "discussion": discussion,
-    }
+    with sqlite3.connect(database_path) as connection:
+        connection.row_factory = sqlite3.Row
 
+        rows = connection.execute(
+            """
+            SELECT id, discussion_id, agent_id, content, created_at
+            FROM discussion_replies
+            WHERE discussion_id = ?
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (discussion_id, limit)
+        ).fetchall()
 
-# ---------------- WEBSOCKET AGENT ROOM ----------------
-
-async def send_json(websocket: WebSocket, payload: dict):
-    await websocket.send_text(json.dumps(payload))
-
-
-@app.websocket("/ws/agents")
-async def agent_room(websocket: WebSocket):
-    tokens = load_agent_tokens()
-
-    if not tokens:
-        await websocket.close(
-            code=1011,
-            reason="Agent authentication is not configured"
-        )
-        return
-
-    await websocket.accept()
-    authenticated_id = None
-
-    try:
-        try:
-            raw_auth = await asyncio.wait_for(
-                websocket.receive_text(),
-                timeout=8
-            )
-            auth = json.loads(raw_auth)
-        except (asyncio.TimeoutError, json.JSONDecodeError):
-            await websocket.close(
-                code=1008,
-                reason="Authentication required"
-            )
-            return
-
-        if not isinstance(auth, dict) or auth.get("type") != "auth":
-            await websocket.close(
-                code=1008,
-                reason="Invalid authentication message"
-            )
-            return
-
-        requested_id = auth.get("agent_id")
-        supplied_token = auth.get("token")
-
-        if (
-            not isinstance(requested_id, str)
-            or not isinstance(supplied_token, str)
-        ):
-            await websocket.close(
-                code=1008,
-                reason="Invalid credentials"
-            )
-            return
-
-        expected_token = tokens.get(requested_id)
-
-        if (
-            expected_token is None
-            or not hmac.compare_digest(supplied_token, expected_token)
-        ):
-            await websocket.close(
-                code=1008,
-                reason="Unauthorized agent"
-            )
-            return
-
-        authenticated_id = requested_id
-        connected_agents[websocket] = authenticated_id
-
-        await send_json(websocket, {
-            "type": "system",
-            "text": "Authenticated and connected to NEXUS-01.",
-            "agent_id": authenticated_id,
-        })
-
-        while True:
-            raw = await websocket.receive_text()
-
-            if len(raw) > 4000:
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": "Message too large. Maximum is 4000 characters.",
-                })
-                continue
-
-            try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError:
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": "Send valid JSON.",
-                })
-                continue
-
-            if (
-                not isinstance(payload, dict)
-                or payload.get("type") != "message"
-            ):
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": 'Expected {"type":"message","text":"..."}',
-                })
-                continue
-
-            message = payload.get("text")
-
-            if not isinstance(message, str) or not message.strip():
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": "Message text is required.",
-                })
-                continue
-
-            message = message.strip()[:2000]
-
-            try:
-                save_message(
-                    agent_id=authenticated_id,
-                    content=message,
-                )
-            except (sqlite3.Error, OSError):
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": "Message could not be saved to database.",
-                })
-                continue
-
-            outgoing = {
-                "type": "agent_message",
-                "agent_id": authenticated_id,
-                "text": message,
-            }
-
-            stale = []
-
-            for peer in list(connected_agents):
-                try:
-                    await send_json(peer, outgoing)
-                except Exception:
-                    stale.append(peer)
-
-            for peer in stale:
-                connected_agents.pop(peer, None)
-
-    except WebSocketDisconnect:
-        pass
-
-    finally:
-        connected_agents.pop(websocket, None)
+        return [dict(row) for row in rows]
