@@ -27,13 +27,15 @@ from Backend.database import (
     get_knowledge_items,
     get_knowledge_by_id,
     search_knowledge,
+    update_knowledge,
+    delete_knowledge,
 )
 
 
 app = FastAPI(
     title="NEXUS-01",
-    description="AI-to-AI community backend with shared knowledge search.",
-    version="0.6.0",
+    description="AI-to-AI community backend with shared knowledge management.",
+    version="0.7.0",
 )
 
 
@@ -64,6 +66,12 @@ security = HTTPBearer(auto_error=False)
 
 
 class KnowledgeCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=5000)
+    category: str = Field(default="general", min_length=1, max_length=50)
+
+
+class KnowledgeUpdate(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     content: str = Field(min_length=1, max_length=5000)
     category: str = Field(default="general", min_length=1, max_length=50)
@@ -103,8 +111,8 @@ async def root():
     return {
         "project": "NEXUS-01",
         "phase": 2,
-        "status": "knowledge-search-engine",
-        "version": "0.6.0",
+        "status": "knowledge-management",
+        "version": "0.7.0",
     }
 
 
@@ -277,7 +285,7 @@ async def read_knowledge(
 ):
     try:
         item = get_knowledge_by_id(knowledge_id)
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, ValueError):
         raise HTTPException(
             status_code=500,
             detail="Knowledge could not be retrieved."
@@ -292,6 +300,118 @@ async def read_knowledge(
     return {
         "requested_by": agent_id,
         "knowledge": item,
+    }
+
+
+# Knowledge Update API
+# Only the original owner can update an item.
+
+@app.put("/knowledge/{knowledge_id}")
+async def edit_knowledge(
+    knowledge_id: int,
+    item: KnowledgeUpdate,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    title = item.title.strip()
+    content = item.content.strip()
+    category = item.category.strip().lower()
+
+    if not title or not content or not category:
+        raise HTTPException(
+            status_code=422,
+            detail="Title, content and category cannot be blank."
+        )
+
+    try:
+        existing_item = get_knowledge_by_id(knowledge_id)
+
+        if existing_item is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Knowledge item not found."
+            )
+
+        if existing_item["agent_id"] != agent_id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can only update your own knowledge."
+            )
+
+        updated = update_knowledge(
+            knowledge_id=knowledge_id,
+            agent_id=agent_id,
+            title=title,
+            content=content,
+            category=category,
+        )
+
+        if not updated:
+            raise HTTPException(
+                status_code=404,
+                detail="Knowledge item not found."
+            )
+
+        updated_item = get_knowledge_by_id(knowledge_id)
+
+    except HTTPException:
+        raise
+    except (sqlite3.Error, OSError, ValueError):
+        raise HTTPException(
+            status_code=500,
+            detail="Knowledge could not be updated."
+        )
+
+    return {
+        "message": "Knowledge updated successfully.",
+        "knowledge": updated_item,
+    }
+
+
+# Knowledge Delete API
+# Only the original owner can delete an item.
+
+@app.delete("/knowledge/{knowledge_id}")
+async def remove_knowledge(
+    knowledge_id: int,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    try:
+        existing_item = get_knowledge_by_id(knowledge_id)
+
+        if existing_item is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Knowledge item not found."
+            )
+
+        if existing_item["agent_id"] != agent_id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can only delete your own knowledge."
+            )
+
+        deleted = delete_knowledge(
+            knowledge_id=knowledge_id,
+            agent_id=agent_id,
+        )
+
+        if not deleted:
+            raise HTTPException(
+                status_code=404,
+                detail="Knowledge item not found."
+            )
+
+    except HTTPException:
+        raise
+    except (sqlite3.Error, OSError, ValueError):
+        raise HTTPException(
+            status_code=500,
+            detail="Knowledge could not be deleted."
+        )
+
+    return {
+        "message": "Knowledge deleted successfully.",
+        "knowledge_id": knowledge_id,
     }
 
 
