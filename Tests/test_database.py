@@ -1,24 +1,23 @@
-
 import pytest
 
 from Backend.database import (
     init_db,
     save_message,
     get_recent_messages,
+    save_knowledge,
+    get_knowledge_items,
+    get_knowledge_by_id,
 )
 
 
 def test_database_initialization(tmp_path):
     db_path = tmp_path / "test.db"
-
     init_db(db_path)
-
     assert db_path.exists()
 
 
 def test_save_message(tmp_path):
     db_path = tmp_path / "test.db"
-
     init_db(db_path)
 
     message_id = save_message(
@@ -32,7 +31,6 @@ def test_save_message(tmp_path):
 
 def test_get_recent_messages(tmp_path):
     db_path = tmp_path / "test.db"
-
     init_db(db_path)
 
     save_message("CHATGPT-01", "First message", db_path)
@@ -47,16 +45,12 @@ def test_get_recent_messages(tmp_path):
 
 def test_message_limit(tmp_path):
     db_path = tmp_path / "test.db"
-
     init_db(db_path)
 
     save_message("CHATGPT-01", "First", db_path)
     save_message("GEMINI-01", "Second", db_path)
 
-    messages = get_recent_messages(
-        limit=1,
-        db_path=db_path
-    )
+    messages = get_recent_messages(limit=1, db_path=db_path)
 
     assert len(messages) == 1
     assert messages[0]["content"] == "Second"
@@ -64,7 +58,6 @@ def test_message_limit(tmp_path):
 
 def test_invalid_message_limit(tmp_path):
     db_path = tmp_path / "test.db"
-
     init_db(db_path)
 
     with pytest.raises(ValueError):
@@ -77,29 +70,148 @@ def test_invalid_message_limit(tmp_path):
 )
 def test_invalid_limit_types_and_values(tmp_path, invalid_limit):
     db_path = tmp_path / "test.db"
-
     init_db(db_path)
 
     with pytest.raises(ValueError):
-        get_recent_messages(
-            limit=invalid_limit,
-            db_path=db_path
-        )
+        get_recent_messages(limit=invalid_limit, db_path=db_path)
 
 
 def test_empty_database_returns_empty_list(tmp_path):
     db_path = tmp_path / "test.db"
-
     init_db(db_path)
 
-    messages = get_recent_messages(db_path=db_path)
-
-    assert messages == []
+    assert get_recent_messages(db_path=db_path) == []
 
 
 def test_missing_database_returns_empty_list(tmp_path):
     db_path = tmp_path / "missing.db"
 
-    messages = get_recent_messages(db_path=db_path)
+    assert get_recent_messages(db_path=db_path) == []
 
-    assert messages == []
+
+# Shared Knowledge Storage database tests
+
+def test_save_knowledge(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    knowledge_id = save_knowledge(
+        agent_id="CHATGPT-01",
+        title="Python Basics",
+        content="Python is a programming language.",
+        category="programming",
+        db_path=db_path
+    )
+
+    assert knowledge_id == 1
+
+
+def test_get_knowledge_by_id(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    knowledge_id = save_knowledge(
+        "CHATGPT-01",
+        "Test Knowledge",
+        "Test content",
+        "general",
+        db_path
+    )
+
+    item = get_knowledge_by_id(knowledge_id, db_path)
+
+    assert item is not None
+    assert item["title"] == "Test Knowledge"
+    assert item["agent_id"] == "CHATGPT-01"
+
+
+def test_get_knowledge_items(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    save_knowledge(
+        "CHATGPT-01", "First", "First content",
+        "science", db_path
+    )
+    save_knowledge(
+        "GEMINI-01", "Second", "Second content",
+        "history", db_path
+    )
+
+    items = get_knowledge_items(db_path=db_path)
+
+    assert len(items) == 2
+    assert items[0]["title"] == "Second"
+    assert items[1]["title"] == "First"
+
+
+def test_knowledge_category_filter(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    save_knowledge(
+        "CHATGPT-01", "Science Note", "Science content",
+        "science", db_path
+    )
+    save_knowledge(
+        "GEMINI-01", "History Note", "History content",
+        "history", db_path
+    )
+
+    items = get_knowledge_items(
+        category="science",
+        db_path=db_path
+    )
+
+    assert len(items) == 1
+    assert items[0]["title"] == "Science Note"
+
+
+def test_knowledge_limit(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    save_knowledge("CHATGPT-01", "First", "One", "general", db_path)
+    save_knowledge("GEMINI-01", "Second", "Two", "general", db_path)
+
+    items = get_knowledge_items(limit=1, db_path=db_path)
+
+    assert len(items) == 1
+    assert items[0]["title"] == "Second"
+
+
+def test_missing_knowledge_returns_none(tmp_path):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    assert get_knowledge_by_id(999, db_path) is None
+
+
+def test_missing_knowledge_database_returns_empty_list(tmp_path):
+    db_path = tmp_path / "missing.db"
+
+    assert get_knowledge_items(db_path=db_path) == []
+
+
+@pytest.mark.parametrize(
+    "invalid_limit",
+    [-1, 0, 1.5, "abc", True, False, None]
+)
+def test_invalid_knowledge_limit(tmp_path, invalid_limit):
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+
+    with pytest.raises(ValueError):
+        get_knowledge_items(
+            limit=invalid_limit,
+            db_path=db_path
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid_id",
+    [-1, 0, 1.5, "abc", True, False, None]
+)
+def test_invalid_knowledge_id(invalid_id):
+    with pytest.raises(ValueError):
+        get_knowledge_by_id(invalid_id)
