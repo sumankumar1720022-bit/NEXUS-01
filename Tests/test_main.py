@@ -322,3 +322,86 @@ def test_unknown_agent_id_is_rejected(client, monkeypatch):
 
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
+
+
+# Phase 2: Message History API tests
+
+def test_message_history_requires_authentication(client, monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    response = client.get("/messages")
+
+    assert response.status_code == 401
+
+
+def test_message_history_rejects_wrong_token(client, monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"correct-secret"}'
+    )
+
+    response = client.get(
+        "/messages",
+        headers={"Authorization": "Bearer wrong-secret"}
+    )
+
+    assert response.status_code == 401
+
+
+def test_message_history_with_valid_token(client, monkeypatch):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    expected_messages = [
+        {
+            "id": 1,
+            "agent_id": "CHATGPT-01",
+            "content": "Hello NEXUS-01",
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }
+    ]
+
+    def fake_get_recent_messages(limit=50):
+        assert limit == 50
+        return expected_messages
+
+    monkeypatch.setattr(
+        "Backend.main.get_recent_messages",
+        fake_get_recent_messages
+    )
+
+    response = client.get(
+        "/messages",
+        headers={"Authorization": "Bearer test-secret"}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "requested_by": "CHATGPT-01",
+        "count": 1,
+        "messages": expected_messages,
+    }
+
+
+@pytest.mark.parametrize("limit", [0, 101])
+def test_message_history_rejects_invalid_limit(
+    client,
+    monkeypatch,
+    limit
+):
+    monkeypatch.setenv(
+        "NEXUS_AGENT_TOKENS",
+        '{"CHATGPT-01":"test-secret"}'
+    )
+
+    response = client.get(
+        f"/messages?limit={limit}",
+        headers={"Authorization": "Bearer test-secret"}
+    )
+
+    assert response.status_code == 422
