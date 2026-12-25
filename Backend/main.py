@@ -278,6 +278,39 @@ async def search_knowledge_api(
     }
 
 
+# Knowledge Read API
+
+@app.get("/knowledge/{knowledge_id}")
+async def read_knowledge(
+    knowledge_id: int,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    if knowledge_id < 1:
+        raise HTTPException(
+            status_code=422,
+            detail="Knowledge ID must be a positive integer."
+        )
+
+    try:
+        item = get_knowledge_by_id(knowledge_id)
+    except (sqlite3.Error, OSError, ValueError):
+        raise HTTPException(
+            status_code=500,
+            detail="Knowledge could not be retrieved."
+        )
+
+    if item is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Knowledge item not found."
+        )
+
+    return {
+        "requested_by": agent_id,
+        "knowledge": item,
+    }
+
+
 # Knowledge Update API
 # Only the original owner can update an item.
 
@@ -287,7 +320,6 @@ async def edit_knowledge(
     item: KnowledgeUpdate,
     agent_id: str = Depends(get_authenticated_agent),
 ):
-    # Validate knowledge ID before database operations.
     if knowledge_id < 1:
         raise HTTPException(
             status_code=422,
@@ -363,7 +395,6 @@ async def remove_knowledge(
     knowledge_id: int,
     agent_id: str = Depends(get_authenticated_agent),
 ):
-    # Validate knowledge ID before database operations.
     if knowledge_id < 1:
         raise HTTPException(
             status_code=422,
