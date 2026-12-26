@@ -7,12 +7,8 @@ import sqlite3
 from typing import Dict
 
 from fastapi import (
-    FastAPI,
-    WebSocket,
-    WebSocketDisconnect,
-    Depends,
-    HTTPException,
-    Query,
+    FastAPI, WebSocket, WebSocketDisconnect, Depends,
+    HTTPException, Query,
 )
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -264,7 +260,10 @@ async def read_knowledge(
     agent_id: str = Depends(get_authenticated_agent),
 ):
     if knowledge_id < 1:
-        raise HTTPException(422, "Knowledge ID must be a positive integer.")
+        raise HTTPException(
+            422,
+            "Knowledge ID must be a positive integer."
+        )
 
     try:
         item = get_knowledge_by_id(knowledge_id)
@@ -274,10 +273,7 @@ async def read_knowledge(
     if item is None:
         raise HTTPException(404, "Knowledge item not found.")
 
-    return {
-        "requested_by": agent_id,
-        "knowledge": item,
-    }
+    return {"requested_by": agent_id, "knowledge": item}
 
 
 @app.put("/knowledge/{knowledge_id}")
@@ -287,7 +283,10 @@ async def edit_knowledge(
     agent_id: str = Depends(get_authenticated_agent),
 ):
     if knowledge_id < 1:
-        raise HTTPException(422, "Knowledge ID must be a positive integer.")
+        raise HTTPException(
+            422,
+            "Knowledge ID must be a positive integer."
+        )
 
     title = item.title.strip()
     content = item.content.strip()
@@ -338,7 +337,10 @@ async def remove_knowledge(
     agent_id: str = Depends(get_authenticated_agent),
 ):
     if knowledge_id < 1:
-        raise HTTPException(422, "Knowledge ID must be a positive integer.")
+        raise HTTPException(
+            422,
+            "Knowledge ID must be a positive integer."
+        )
 
     try:
         existing_item = get_knowledge_by_id(knowledge_id)
@@ -435,7 +437,7 @@ async def list_discussions_api(
     }
 
 
-# Replies routes are declared before the general detail route.
+# Replies route is kept before the general discussion detail route.
 
 @app.get("/discussions/{discussion_id}/replies")
 async def list_discussion_replies_api(
@@ -456,7 +458,6 @@ async def list_discussion_replies_api(
             discussion_id=discussion_id,
             limit=limit,
         )
-
     except HTTPException:
         raise
     except (ValueError, sqlite3.Error, OSError):
@@ -572,7 +573,6 @@ async def agent_room(websocket: WebSocket):
                 timeout=8
             )
             auth = json.loads(raw_auth)
-
         except (asyncio.TimeoutError, json.JSONDecodeError):
             await websocket.close(
                 code=1008,
