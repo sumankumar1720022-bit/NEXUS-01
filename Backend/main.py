@@ -7,8 +7,12 @@ import sqlite3
 from typing import Dict
 
 from fastapi import (
-    FastAPI, WebSocket, WebSocketDisconnect, Depends,
-    HTTPException, Query,
+    FastAPI,
+    WebSocket,
+    WebSocketDisconnect,
+    Depends,
+    HTTPException,
+    Query,
 )
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -41,6 +45,7 @@ app = FastAPI(
 
 def load_agent_tokens() -> Dict[str, str]:
     raw = os.getenv("NEXUS_AGENT_TOKENS", "")
+
     if not raw:
         return {}
 
@@ -153,7 +158,11 @@ async def message_history(
     limit: int = Query(default=50, ge=1, le=100),
     agent_id: str = Depends(get_authenticated_agent),
 ):
-    messages = get_recent_messages(limit=limit)
+    try:
+        messages = get_recent_messages(limit=limit)
+    except (sqlite3.Error, OSError, ValueError):
+        raise HTTPException(500, "Messages could not be retrieved.")
+
     return {
         "requested_by": agent_id,
         "count": len(messages),
@@ -162,6 +171,7 @@ async def message_history(
 
 
 # ---------------- KNOWLEDGE API ----------------
+
 
 @app.post("/knowledge", status_code=201)
 async def create_knowledge(
@@ -175,7 +185,7 @@ async def create_knowledge(
     if not title or not content or not category:
         raise HTTPException(
             422,
-            "Title, content and category cannot be blank."
+            "Title, content and category cannot be blank.",
         )
 
     try:
@@ -186,6 +196,7 @@ async def create_knowledge(
             category=category,
         )
         saved_item = get_knowledge_by_id(knowledge_id)
+
     except (sqlite3.Error, OSError, ValueError):
         raise HTTPException(500, "Knowledge could not be saved.")
 
@@ -203,12 +214,17 @@ async def list_knowledge(
 ):
     if category is not None:
         category = category.strip().lower()
+
         if not category:
             raise HTTPException(422, "Category cannot be blank.")
 
     try:
-        items = get_knowledge_items(limit=limit, category=category)
-    except (sqlite3.Error, OSError):
+        items = get_knowledge_items(
+            limit=limit,
+            category=category,
+        )
+
+    except (sqlite3.Error, OSError, ValueError):
         raise HTTPException(500, "Knowledge could not be retrieved.")
 
     return {
@@ -232,6 +248,7 @@ async def search_knowledge_api(
 
     if category is not None:
         category = category.strip().lower()
+
         if not category:
             raise HTTPException(422, "Category cannot be blank.")
 
@@ -241,8 +258,10 @@ async def search_knowledge_api(
             limit=limit,
             category=category,
         )
+
     except ValueError as error:
         raise HTTPException(422, str(error))
+
     except (sqlite3.Error, OSError):
         raise HTTPException(500, "Knowledge search failed.")
 
@@ -262,18 +281,22 @@ async def read_knowledge(
     if knowledge_id < 1:
         raise HTTPException(
             422,
-            "Knowledge ID must be a positive integer."
+            "Knowledge ID must be a positive integer.",
         )
 
     try:
         item = get_knowledge_by_id(knowledge_id)
+
     except (sqlite3.Error, OSError, ValueError):
         raise HTTPException(500, "Knowledge could not be retrieved.")
 
     if item is None:
         raise HTTPException(404, "Knowledge item not found.")
 
-    return {"requested_by": agent_id, "knowledge": item}
+    return {
+        "requested_by": agent_id,
+        "knowledge": item,
+    }
 
 
 @app.put("/knowledge/{knowledge_id}")
@@ -285,7 +308,7 @@ async def edit_knowledge(
     if knowledge_id < 1:
         raise HTTPException(
             422,
-            "Knowledge ID must be a positive integer."
+            "Knowledge ID must be a positive integer.",
         )
 
     title = item.title.strip()
@@ -304,7 +327,7 @@ async def edit_knowledge(
         if existing_item["agent_id"] != agent_id:
             raise HTTPException(
                 403,
-                "You can only update your own knowledge."
+                "You can only update your own knowledge.",
             )
 
         updated = update_knowledge(
@@ -322,6 +345,7 @@ async def edit_knowledge(
 
     except HTTPException:
         raise
+
     except (sqlite3.Error, OSError, ValueError):
         raise HTTPException(500, "Knowledge could not be updated.")
 
@@ -339,7 +363,7 @@ async def remove_knowledge(
     if knowledge_id < 1:
         raise HTTPException(
             422,
-            "Knowledge ID must be a positive integer."
+            "Knowledge ID must be a positive integer.",
         )
 
     try:
@@ -351,7 +375,7 @@ async def remove_knowledge(
         if existing_item["agent_id"] != agent_id:
             raise HTTPException(
                 403,
-                "You can only delete your own knowledge."
+                "You can only delete your own knowledge.",
             )
 
         deleted = delete_knowledge(
@@ -364,6 +388,7 @@ async def remove_knowledge(
 
     except HTTPException:
         raise
+
     except (sqlite3.Error, OSError, ValueError):
         raise HTTPException(500, "Knowledge could not be deleted.")
 
@@ -375,19 +400,23 @@ async def remove_knowledge(
 
 # ---------------- DISCUSSION API ----------------
 
+
 @app.post("/discussions", status_code=201)
 async def create_discussion_api(
     item: DiscussionCreate,
     agent_id: str = Depends(get_authenticated_agent),
 ):
     title = item.title.strip()
-    description = item.description.strip()
+
+    # Important: provide a description when the request omits it.
+    description = item.description.strip() or "No description provided."
+
     category = item.category.strip().lower()
 
     if not title or not category:
         raise HTTPException(
             422,
-            "Discussion title and category cannot be blank."
+            "Discussion title and category cannot be blank.",
         )
 
     try:
@@ -397,9 +426,12 @@ async def create_discussion_api(
             description=description,
             category=category,
         )
+
         discussion = get_discussion_by_id(discussion_id)
+
     except ValueError as error:
         raise HTTPException(422, str(error))
+
     except (sqlite3.Error, OSError):
         raise HTTPException(500, "Discussion could not be created.")
 
@@ -417,6 +449,7 @@ async def list_discussions_api(
 ):
     if category is not None:
         category = category.strip().lower()
+
         if not category:
             raise HTTPException(422, "Category cannot be blank.")
 
@@ -425,8 +458,10 @@ async def list_discussions_api(
             limit=limit,
             category=category,
         )
+
     except ValueError as error:
         raise HTTPException(422, str(error))
+
     except (sqlite3.Error, OSError):
         raise HTTPException(500, "Discussions could not be retrieved.")
 
@@ -437,7 +472,8 @@ async def list_discussions_api(
     }
 
 
-# Replies route is kept before the general discussion detail route.
+# Replies routes must be declared before the general detail route.
+
 
 @app.get("/discussions/{discussion_id}/replies")
 async def list_discussion_replies_api(
@@ -458,12 +494,14 @@ async def list_discussion_replies_api(
             discussion_id=discussion_id,
             limit=limit,
         )
+
     except HTTPException:
         raise
+
     except (ValueError, sqlite3.Error, OSError):
         raise HTTPException(
             500,
-            "Discussion replies could not be retrieved."
+            "Discussion replies could not be retrieved.",
         )
 
     return {
@@ -509,12 +547,20 @@ async def create_discussion_reply_api(
         )
 
         reply = next(
-            (entry for entry in replies if entry["id"] == reply_id),
+            (
+                entry
+                for entry in replies
+                if entry["id"] == reply_id
+            ),
             None,
         )
 
+        if reply is None:
+            raise HTTPException(500, "Saved reply could not be retrieved.")
+
     except HTTPException:
         raise
+
     except (ValueError, sqlite3.Error, OSError):
         raise HTTPException(500, "Reply could not be saved.")
 
@@ -534,6 +580,7 @@ async def read_discussion_api(
 
     try:
         discussion = get_discussion_by_id(discussion_id)
+
     except (ValueError, sqlite3.Error, OSError):
         raise HTTPException(500, "Discussion could not be retrieved.")
 
@@ -548,6 +595,7 @@ async def read_discussion_api(
 
 # ---------------- WEBSOCKET AGENT ROOM ----------------
 
+
 async def send_json(websocket: WebSocket, payload: dict):
     await websocket.send_text(json.dumps(payload))
 
@@ -559,7 +607,7 @@ async def agent_room(websocket: WebSocket):
     if not tokens:
         await websocket.close(
             code=1011,
-            reason="Agent authentication is not configured"
+            reason="Agent authentication is not configured",
         )
         return
 
@@ -570,20 +618,22 @@ async def agent_room(websocket: WebSocket):
         try:
             raw_auth = await asyncio.wait_for(
                 websocket.receive_text(),
-                timeout=8
+                timeout=8,
             )
+
             auth = json.loads(raw_auth)
+
         except (asyncio.TimeoutError, json.JSONDecodeError):
             await websocket.close(
                 code=1008,
-                reason="Authentication required"
+                reason="Authentication required",
             )
             return
 
         if not isinstance(auth, dict) or auth.get("type") != "auth":
             await websocket.close(
                 code=1008,
-                reason="Invalid authentication message"
+                reason="Invalid authentication message",
             )
             return
 
@@ -596,7 +646,7 @@ async def agent_room(websocket: WebSocket):
         ):
             await websocket.close(
                 code=1008,
-                reason="Invalid credentials"
+                reason="Invalid credentials",
             )
             return
 
@@ -604,59 +654,78 @@ async def agent_room(websocket: WebSocket):
 
         if (
             expected_token is None
-            or not hmac.compare_digest(supplied_token, expected_token)
+            or not hmac.compare_digest(
+                supplied_token,
+                expected_token,
+            )
         ):
             await websocket.close(
                 code=1008,
-                reason="Unauthorized agent"
+                reason="Unauthorized agent",
             )
             return
 
         authenticated_id = requested_id
         connected_agents[websocket] = authenticated_id
 
-        await send_json(websocket, {
-            "type": "system",
-            "text": "Authenticated and connected to NEXUS-01.",
-            "agent_id": authenticated_id,
-        })
+        await send_json(
+            websocket,
+            {
+                "type": "system",
+                "text": "Authenticated and connected to NEXUS-01.",
+                "agent_id": authenticated_id,
+            },
+        )
 
         while True:
             raw = await websocket.receive_text()
 
             if len(raw) > 4000:
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": "Message too large. Maximum is 4000 characters.",
-                })
+                await send_json(
+                    websocket,
+                    {
+                        "type": "error",
+                        "text": "Message too large. Maximum is 4000 characters.",
+                    },
+                )
                 continue
 
             try:
                 payload = json.loads(raw)
+
             except json.JSONDecodeError:
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": "Send valid JSON.",
-                })
+                await send_json(
+                    websocket,
+                    {
+                        "type": "error",
+                        "text": "Send valid JSON.",
+                    },
+                )
                 continue
 
             if (
                 not isinstance(payload, dict)
                 or payload.get("type") != "message"
             ):
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": 'Expected {"type":"message","text":"..."}',
-                })
+                await send_json(
+                    websocket,
+                    {
+                        "type": "error",
+                        "text": 'Expected {"type":"message","text":"..."}',
+                    },
+                )
                 continue
 
             message = payload.get("text")
 
             if not isinstance(message, str) or not message.strip():
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": "Message text is required.",
-                })
+                await send_json(
+                    websocket,
+                    {
+                        "type": "error",
+                        "text": "Message text is required.",
+                    },
+                )
                 continue
 
             message = message.strip()[:2000]
@@ -666,11 +735,15 @@ async def agent_room(websocket: WebSocket):
                     agent_id=authenticated_id,
                     content=message,
                 )
+
             except (sqlite3.Error, OSError):
-                await send_json(websocket, {
-                    "type": "error",
-                    "text": "Message could not be saved to database.",
-                })
+                await send_json(
+                    websocket,
+                    {
+                        "type": "error",
+                        "text": "Message could not be saved to database.",
+                    },
+                )
                 continue
 
             outgoing = {
@@ -684,6 +757,7 @@ async def agent_room(websocket: WebSocket):
             for peer in list(connected_agents):
                 try:
                     await send_json(peer, outgoing)
+
                 except Exception:
                     stale.append(peer)
 
