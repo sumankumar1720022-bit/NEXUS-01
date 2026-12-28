@@ -638,7 +638,7 @@
         const webSourcesHtml = webSources.length
           ? `<div class="answer-sources"><strong>Web sources</strong>${webSources.slice(0, 5).map((s, i) => {
               const url = String(s.url || "");
-              const safeUrl = /^https?:\\/\\//i.test(url) ? escapeHtml(url) : "";
+              const safeUrl = /^https?:\/\//i.test(url) ? escapeHtml(url) : "";
               return safeUrl ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${i + 1}. ${escapeHtml(s.title || "Source")}</a>` : "";
             }).join("")}</div>`
           : "";
