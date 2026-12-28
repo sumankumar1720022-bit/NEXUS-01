@@ -174,7 +174,7 @@ def test_gemini_extractor_handles_multiple_parts_and_candidates():
             {"content": {"parts": [{"text": "Another candidate"}]}},
         ]
     }
-    assert _extract_gemini(payload) == "First part\\nSecond part"
+    assert _extract_gemini(payload) == "First part\nSecond part"
 
 
 def test_gemini_extractor_explains_blocked_and_empty_responses():
