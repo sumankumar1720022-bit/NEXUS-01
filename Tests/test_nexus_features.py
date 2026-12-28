@@ -13,7 +13,14 @@ from Backend.database import (
     get_discussion_replies,
     init_db,
 )
-from Backend.main import _kill_code_limiter, _http_write_limiter, app, connected_agents
+from Backend.main import (
+    _auth_fail_limiter,
+    _http_write_limiter,
+    _kill_code_limiter,
+    app,
+    connected_agents,
+)
+from Backend.security import clear_github_token_cache
 
 
 @pytest.fixture
@@ -21,6 +28,8 @@ def client(tmp_path, monkeypatch):
     connected_agents.clear()
     _kill_code_limiter.reset()
     _http_write_limiter.reset()
+    _auth_fail_limiter.reset()
+    clear_github_token_cache()
     test_db = tmp_path / "test_nexus_features.db"
     monkeypatch.setenv("NEXUS_DATABASE_PATH", str(test_db))
     monkeypatch.setenv(
@@ -34,6 +43,7 @@ def client(tmp_path, monkeypatch):
         yield test_client
 
     connected_agents.clear()
+    clear_github_token_cache()
 
 
 def admin_headers():
@@ -487,3 +497,108 @@ def test_pwa_routes_and_apk_download(client):
     assert apk.status_code == 200
     assert apk.content[:2] == b"PK"
     assert "android.package-archive" in apk.headers.get("content-type", "")
+
+
+def test_token_normalization_accepts_common_copy_paste_artifacts(client):
+    for raw in [
+        '  admin-super-secret  ',
+        '"admin-super-secret"',
+        "'admin-super-secret'",
+        'NEXUS_ADMIN_TOKEN=admin-super-secret',
+        'Bearer admin-super-secret',
+    ]:
+        resp = client.get("/auth/me", headers={"Authorization": f"Bearer {raw}"})
+        assert resp.status_code == 200, f"Failed for {raw!r}: {resp.text}"
+        data = resp.json()
+        assert data["is_admin"] is True
+        assert data["agent_id"] == "OPERATOR"
+        assert resp.headers.get("cache-control") == "no-store"
+
+
+def test_live_env_file_reload_accepts_updated_admin_token(client, tmp_path, monkeypatch):
+    from Backend.security import record_initial_env_mtime
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("NEXUS_ADMIN_TOKEN=old-file-token\n", encoding="utf-8-sig")
+    monkeypatch.setenv("NEXUS_ENV_FILE", str(env_file))
+    record_initial_env_mtime(env_file)
+
+    # Simulate editing .env after server startup with a new mtime
+    import os
+    env_file.write_text('export NEXUS_ADMIN_TOKEN="rotated-live-token"\n', encoding="utf-8-sig")
+    stat = env_file.stat()
+    os.utime(env_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000))
+
+    resp = client.get("/auth/me", headers={"Authorization": "Bearer rotated-live-token"})
+    assert resp.status_code == 200
+    assert resp.json()["is_admin"] is True
+    assert resp.json()["auth_method"] == "admin_env"
+
+
+def test_github_admin_token_verification_and_ws_access(client, monkeypatch):
+    fake_owner_pat = "ghp_" + "A" * 36
+    fake_other_pat = "github_pat_" + "B" * 30
+    fake_bad_pat = "ghp_" + "C" * 36
+    calls = []
+
+    def fake_gh_get(url, token, timeout=8.0):
+        calls.append(url)
+        if token == fake_owner_pat:
+            return 200, {"login": "sumankumar1720022-bit"}
+        if token == fake_other_pat:
+            if url.endswith("/user"):
+                return 200, {"login": "random-stranger"}
+            return 200, {"owner": {"login": "sumankumar1720022-bit"}, "permissions": {"admin": False}}
+        if token == fake_bad_pat:
+            return 401, {"message": "Bad credentials"}
+        raise OSError("network unreachable")
+
+    monkeypatch.setenv("NEXUS_GITHUB_REPO", "sumankumar1720022-bit/NEXUS-01")
+    monkeypatch.setattr("Backend.security._github_api_get_json", fake_gh_get)
+
+    # /system/status exposes repo link without secrets
+    st = client.get("/system/status")
+    assert st.status_code == 200
+    assert st.json()["github_auth_enabled"] is True
+    assert st.json()["github_repo"] == "sumankumar1720022-bit/NEXUS-01"
+    assert fake_owner_pat not in st.text
+
+    # Valid owner GitHub token grants Admin access & writes secret-free audit log
+    ok = client.get("/auth/me?refresh=1", headers={"Authorization": f"Bearer {fake_owner_pat}"})
+    assert ok.status_code == 200
+    assert ok.json()["is_admin"] is True
+    assert ok.json()["agent_id"] == "OPERATOR"
+    assert ok.json()["auth_method"] == "github"
+    assert ok.json()["github_user"] == "sumankumar1720022-bit"
+
+    # Admin-only endpoints work with GitHub-verified token
+    audit = client.get("/audit", headers={"Authorization": f"Bearer {fake_owner_pat}"})
+    assert audit.status_code == 200
+    assert fake_owner_pat not in audit.text
+    assert any(l["event_type"] == "github_admin_login" for l in audit.json()["logs"])
+
+    # WebSocket Live Room accepts GitHub-verified OPERATOR token
+    with client.websocket_connect("/ws/agents") as ws:
+        ws.send_json({"type": "auth", "agent_id": "OPERATOR", "token": fake_owner_pat})
+        assert ws.receive_json()["type"] == "system"
+
+    # Unauthorized GitHub account is denied with 403
+    denied = client.get("/auth/me?refresh=1", headers={"Authorization": f"Bearer {fake_other_pat}"})
+    assert denied.status_code == 403
+    assert "random-stranger" in denied.json()["detail"]
+
+    # Expired/invalid GitHub token returns 401 with helpful message
+    bad = client.get("/auth/me?refresh=1", headers={"Authorization": f"Bearer {fake_bad_pat}"})
+    assert bad.status_code == 401
+    assert "GitHub rejected" in bad.json()["detail"]
+
+    # Unreachable GitHub returns 503
+    unreachable = client.get("/auth/me?refresh=1", headers={"Authorization": "Bearer ghp_" + "D" * 36})
+    assert unreachable.status_code == 503
+    assert "Could not reach GitHub" in unreachable.json()["detail"]
+
+    # Non-GitHub local tokens must never trigger GitHub API calls
+    calls_before = len(calls)
+    local_bad = client.get("/auth/me", headers={"Authorization": "Bearer nx_not_valid_local"})
+    assert local_bad.status_code == 401
+    assert len(calls) == calls_before

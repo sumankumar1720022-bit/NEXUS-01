@@ -8,6 +8,7 @@ them once to the console so you can sign in immediately.
 import json
 import os
 import secrets
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -53,8 +54,24 @@ def ensure_local_env() -> None:
     print("=" * 64)
 
 
+def show_configured_admin_hint() -> None:
+    if "--show-token" in sys.argv and ENV_FILE.exists():
+        for line in ENV_FILE.read_text(encoding="utf-8-sig").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("NEXUS_ADMIN_TOKEN="):
+                print(stripped)
+                return
+        print("NEXUS_ADMIN_TOKEN is not set in .env")
+        return
+
+
 if __name__ == "__main__":
     ensure_local_env()
+    if "--show-token" in sys.argv:
+        show_configured_admin_hint()
+        raise SystemExit(0)
+    print("NEXUS-01 Sign-In: Use NEXUS_ADMIN_TOKEN from .env OR your linked GitHub token (owner/admin).")
+    print("  Tip: run `python3 run.py --show-token` to view your local admin token.")
     host = os.getenv("NEXUS_HOST", "127.0.0.1")
     port = int(os.getenv("NEXUS_PORT", "8000"))
     uvicorn.run("Backend.main:app", host=host, port=port, reload=False)

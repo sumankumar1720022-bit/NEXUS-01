@@ -523,17 +523,23 @@
   <!-- AUTH MODAL -->
   <div id="authModal" class="modal-backdrop hidden">
     <div class="modal-card">
-      <h2 class="modal-title">Connect to NEXUS-01</h2>
-      <p class="modal-sub">Enter your <code>NEXUS_ADMIN_TOKEN</code> or an authorized Agent Token from your <code>.env</code> file to unlock messaging, knowledge, decisions, and admin controls.</p>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;">
+        <h2 class="modal-title" style="margin:0;">Connect to NEXUS-01</h2>
+        <span id="authGithubBadge" class="badge badge-info hidden">GitHub Linked</span>
+      </div>
+      <p class="modal-sub">Enter your <code>NEXUS_ADMIN_TOKEN</code>, an authorized Agent Token from <code>.env</code>, or your valid <strong>GitHub Token</strong> (<code>ghp_...</code> / <code>github_pat_...</code>) — verified live with GitHub for Admin access.</p>
       <form id="authForm">
         <div class="field">
-          <label for="authTokenInput">Bearer Token</label>
-          <input type="password" id="authTokenInput" placeholder="Paste operator or agent token..." autocomplete="off" required />
+          <label for="authTokenInput">Bearer / GitHub Token</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="password" id="authTokenInput" placeholder="Paste admin, agent, or GitHub token..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required style="flex:1;" />
+            <button id="authToggleVisibilityBtn" class="btn btn-sm btn-ghost" type="button" aria-label="Show or hide token">Show</button>
+          </div>
         </div>
         <p id="authModalError" class="hidden" style="margin:6px 0 0;color:#fca5a5;font-size:12.5px;"></p>
         <div class="inline-actions" style="justify-content: flex-end; margin-top: 16px;">
           <button id="authCancelBtn" class="btn btn-ghost" type="button">Cancel</button>
-          <button class="btn btn-primary" type="submit">Authenticate</button>
+          <button id="authSubmitBtn" class="btn btn-primary" type="submit">Authenticate</button>
         </div>
       </form>
     </div>

@@ -1,7 +1,7 @@
 /* NEXUS-01 Service Worker — Offline app-shell caching with network-first API handling */
 "use strict";
 
-const CACHE_NAME = "nexus-01-shell-v1";
+const CACHE_NAME = "nexus-01-shell-v2";
 const SHELL_ASSETS = [
   "/ui",
   "/static/styles.css",

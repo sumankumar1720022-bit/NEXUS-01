@@ -31,14 +31,21 @@ except ImportError:
         path = Path(dotenv_path)
         if not path.exists():
             return False
-        for raw_line in path.read_text(encoding="utf-8").splitlines():
+        for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
             line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
                 continue
             key, val = line.split("=", 1)
             key = key.strip()
-            val = val.strip().strip('"').strip("'")
-            if key and (override or key not in os.environ):
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
+            existing = os.environ.get(key)
+            if key and (override or existing is None or existing == ""):
                 os.environ[key] = val
         return True
 from fastapi import (
@@ -116,17 +123,29 @@ from Backend.security import (
     constant_time_match_token,
     generate_secure_token,
     get_allowed_origins,
+    get_linked_github_repo,
     hash_secret,
     hash_token_lookup,
+    is_github_auth_enabled,
     is_kill_code_configured,
     load_admin_token,
     load_env_agent_tokens,
+    load_env_file_into_os,
+    load_live_admin_token,
+    load_live_env_agent_tokens,
+    looks_like_github_token,
+    normalize_supplied_token,
+    record_initial_env_mtime,
     sanitize_log_text,
+    verify_github_admin_token,
     verify_kill_code,
 )
 
-# Load .env automatically if present (never overrides already-set env vars)
-load_dotenv(PROJECT_ROOT / ".env", override=False)
+# Load .env automatically if present (treats blank env vars as unset)
+_ENV_FILE_PATH = PROJECT_ROOT / ".env"
+load_dotenv(_ENV_FILE_PATH, override=False)
+load_env_file_into_os(_ENV_FILE_PATH, override=False)
+record_initial_env_mtime(_ENV_FILE_PATH)
 
 logging.basicConfig(
     level=os.getenv("NEXUS_LOG_LEVEL", "INFO"),
@@ -144,6 +163,7 @@ security = HTTPBearer(auto_error=False)
 _http_write_limiter = SlidingWindowRateLimiter(max_events=120, window_seconds=60)
 _ws_message_limiter = SlidingWindowRateLimiter(max_events=45, window_seconds=10)
 _kill_code_limiter = SlidingWindowRateLimiter(max_events=5, window_seconds=60)
+_auth_fail_limiter = SlidingWindowRateLimiter(max_events=30, window_seconds=60)
 _MAX_WS_CONNECTIONS = 100
 _MAX_WS_AUTH_BYTES = 2048
 _MAX_WS_PAYLOAD_BYTES = 4000
@@ -158,25 +178,60 @@ def load_agent_tokens() -> Dict[str, str]:
     return load_env_agent_tokens()
 
 
-def _resolve_token_identity(supplied_token: str) -> Optional[Dict[str, Any]]:
-    """Verify a bearer token against admin token, env agent tokens, and DB tokens."""
-    if not supplied_token:
-        return None
+def _resolve_token_identity_detailed(
+    supplied_token: str,
+    force_github_refresh: bool = False,
+) -> tuple[Optional[Dict[str, Any]], int, str]:
+    """Verify a bearer token against live .env, DB tokens, and GitHub API.
 
-    admin_token = load_admin_token()
-    if admin_token and hmac.compare_digest(supplied_token, admin_token):
-        return {"agent_id": "OPERATOR", "is_admin": True}
+    Returns (identity_or_None, http_status_code, safe_detail_message).
+    """
+    cleaned = normalize_supplied_token(supplied_token)
+    if not cleaned:
+        return None, 401, "Authentication token cannot be blank."
 
-    env_tokens = load_agent_tokens()
-    matched_env_agent = constant_time_match_token(supplied_token, env_tokens)
+    admin_token = load_live_admin_token()
+    if admin_token and hmac.compare_digest(cleaned, admin_token):
+        return {
+            "agent_id": "OPERATOR",
+            "is_admin": True,
+            "auth_method": "admin_env",
+        }, 200, "OK"
+
+    env_tokens = load_live_env_agent_tokens()
+    matched_env_agent = constant_time_match_token(cleaned, env_tokens)
     if matched_env_agent:
-        return {"agent_id": matched_env_agent, "is_admin": False}
+        return {
+            "agent_id": matched_env_agent,
+            "is_admin": False,
+            "auth_method": "agent_env",
+        }, 200, "OK"
 
-    db_agent = lookup_active_token_agent(hash_token_lookup(supplied_token))
+    db_agent = lookup_active_token_agent(hash_token_lookup(cleaned))
     if db_agent:
-        return {"agent_id": db_agent, "is_admin": False}
+        return {
+            "agent_id": db_agent,
+            "is_admin": False,
+            "auth_method": "db_token",
+        }, 200, "OK"
 
-    return None
+    if looks_like_github_token(cleaned):
+        gh_result = verify_github_admin_token(cleaned, force_refresh=force_github_refresh)
+        if gh_result["ok"] and gh_result["identity"] is not None:
+            return gh_result["identity"], 200, gh_result["message"]
+        return None, gh_result["status_code"], gh_result["message"]
+
+    return (
+        None,
+        401,
+        "Invalid token. Check your .env NEXUS_ADMIN_TOKEN, NEXUS_AGENT_TOKENS, or enter a valid GitHub token.",
+    )
+
+
+def _resolve_token_identity(supplied_token: str) -> Optional[Dict[str, Any]]:
+    """Verify a bearer token against admin token, env agent tokens, DB tokens, and GitHub."""
+    identity, _status, _msg = _resolve_token_identity_detailed(supplied_token)
+    return identity
 
 
 def _client_ip(request: Request) -> str:
@@ -427,6 +482,7 @@ class FullCycleRequest(BaseModel):
 
 
 async def get_authenticated_identity(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> Dict[str, Any]:
     if credentials is None:
@@ -436,12 +492,30 @@ async def get_authenticated_identity(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    identity = _resolve_token_identity(credentials.credentials)
+    force_refresh = (
+        request.url.path == "/auth/me"
+        and request.query_params.get("refresh") in ("1", "true", "yes")
+    )
+    identity, status_code, detail = await asyncio.to_thread(
+        _resolve_token_identity_detailed,
+        credentials.credentials,
+        force_refresh,
+    )
     if identity is None:
+        if status_code == 401:
+            ip = _client_ip(request)
+            allowed, retry_after = _auth_fail_limiter.allow(f"auth:{ip}")
+            if not allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many failed authentication attempts. Please wait a moment.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+        headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
         raise HTTPException(
-            status_code=401,
-            detail="Invalid agent credentials",
-            headers={"WWW-Authenticate": "Bearer"},
+            status_code=status_code,
+            detail=detail,
+            headers=headers,
         )
     return identity
 
@@ -456,8 +530,8 @@ async def require_admin_or_authenticated(
     identity: Dict[str, Any] = Depends(get_authenticated_identity),
 ) -> Dict[str, Any]:
     # If NEXUS_ADMIN_TOKEN is explicitly configured, restrict sensitive token
-    # management strictly to the admin token. Otherwise allow authenticated agents.
-    if load_admin_token() is not None and not identity["is_admin"]:
+    # management strictly to admin identities (local admin token or verified GitHub owner/admin).
+    if load_live_admin_token() is not None and not identity["is_admin"]:
         raise HTTPException(
             status_code=403,
             detail="Operator admin token required for this action.",
@@ -584,7 +658,9 @@ async def system_status():
         "killed_by": state.get("killed_by") or None,
         "kill_reason": state.get("kill_reason") or None,
         "kill_code_configured": is_kill_code_configured(db_kill_hash),
-        "admin_token_configured": load_admin_token() is not None,
+        "admin_token_configured": load_live_admin_token() is not None,
+        "github_auth_enabled": is_github_auth_enabled(),
+        "github_repo": get_linked_github_repo(),
         "generation": int(state.get("generation", "1") or "1"),
         "auto_loop_enabled": state.get("auto_loop_enabled", "false").lower() == "true",
         "auto_interval_seconds": int(state.get("auto_interval_seconds", "45") or "45"),
@@ -757,12 +833,33 @@ async def restore_from_kill_switch(
 
 
 @app.get("/auth/me")
-async def auth_me(identity: Dict[str, Any] = Depends(get_authenticated_identity)):
-    return {
+async def auth_me(
+    request: Request,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    auth_method = identity.get("auth_method", "unknown")
+    github_user = identity.get("github_user")
+    if (
+        auth_method == "github"
+        and request.query_params.get("refresh") in ("1", "true", "yes")
+    ):
+        record_audit_event(
+            "github_admin_login",
+            f"GH:{github_user or 'unknown'}",
+            f"Operator authenticated via live GitHub verification for @{github_user or 'unknown'}.",
+            severity="info",
+        )
+    response: Dict[str, Any] = {
         "authenticated": True,
         "agent_id": identity["agent_id"],
         "is_admin": identity["is_admin"],
+        "auth_method": auth_method,
     }
+    if github_user:
+        response["github_user"] = github_user
+    if identity.get("github_repo"):
+        response["github_repo"] = identity["github_repo"]
+    return response
 
 
 # ---------------- MESSAGES API ----------------
@@ -1643,9 +1740,14 @@ async def agent_room(websocket: WebSocket):
         )
         return
 
-    env_tokens = load_agent_tokens()
+    env_tokens = load_live_env_agent_tokens()
     has_db_tokens = bool(list_agent_tokens())
-    if not env_tokens and not has_db_tokens and load_admin_token() is None:
+    if (
+        not env_tokens
+        and not has_db_tokens
+        and load_live_admin_token() is None
+        and not is_github_auth_enabled()
+    ):
         await websocket.close(
             code=1011,
             reason="Agent authentication is not configured",
@@ -1689,19 +1791,24 @@ async def agent_room(websocket: WebSocket):
             )
             return
 
-        # Verify against env tokens (exact agent_id match), admin token, or DB revocable token
+        cleaned_token = normalize_supplied_token(supplied_token)
+        # Verify against live env tokens (exact agent_id match), admin token, DB token, or GitHub admin token
         authorized = False
         expected_env_token = env_tokens.get(requested_id)
-        if expected_env_token is not None and hmac.compare_digest(supplied_token, expected_env_token):
+        if expected_env_token is not None and hmac.compare_digest(cleaned_token, expected_env_token):
             authorized = True
         else:
-            admin_token = load_admin_token()
-            if admin_token and requested_id == "OPERATOR" and hmac.compare_digest(supplied_token, admin_token):
+            admin_token = load_live_admin_token()
+            if admin_token and requested_id == "OPERATOR" and hmac.compare_digest(cleaned_token, admin_token):
                 authorized = True
             else:
-                db_agent = lookup_active_token_agent(hash_token_lookup(supplied_token))
+                db_agent = lookup_active_token_agent(hash_token_lookup(cleaned_token))
                 if db_agent and db_agent == requested_id:
                     authorized = True
+                elif requested_id == "OPERATOR" and looks_like_github_token(cleaned_token):
+                    gh_res = await asyncio.to_thread(verify_github_admin_token, cleaned_token, False)
+                    if gh_res["ok"] and gh_res["identity"] and gh_res["identity"].get("is_admin"):
+                        authorized = True
 
         if not authorized:
             await websocket.close(

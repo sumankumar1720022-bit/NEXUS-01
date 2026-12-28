@@ -133,6 +133,16 @@
       $("killConfigBadge").className = s.kill_code_configured ? "badge badge-active" : "badge badge-warning";
       $("providerModeBadge").textContent = s.external_llm_enabled && s.external_provider ? `hybrid-${s.external_provider}` : "local-engine";
 
+      const ghBadge = $("authGithubBadge");
+      if (ghBadge) {
+        if (s.github_auth_enabled) {
+          ghBadge.textContent = s.github_repo ? `GitHub: ${s.github_repo}` : "GitHub Auth ON";
+          ghBadge.classList.remove("hidden");
+        } else {
+          ghBadge.classList.add("hidden");
+        }
+      }
+
       const pill = $("systemStatusPill");
       if (killed) {
         pill.className = "status-pill killed";
@@ -150,34 +160,61 @@
     }
   }
 
-  async function verifyIdentity() {
+  function normalizeTokenInput(raw) {
+    let token = String(raw || "").trim();
+    if (token.toLowerCase().startsWith("bearer ")) {
+      token = token.slice(7).trim();
+    }
+    if (token.startsWith("NEXUS_ADMIN_TOKEN=")) {
+      token = token.slice("NEXUS_ADMIN_TOKEN=".length).trim();
+    }
+    if (token.length >= 2 && token[0] === token[token.length - 1] && (token[0] === '"' || token[0] === "'")) {
+      token = token.slice(1, -1).trim();
+    }
+    return token;
+  }
+
+  async function verifyIdentity({ forceRefresh = false } = {}) {
     if (!state.token) {
       state.identity = null;
       updateIdentityBox();
-      return false;
+      return { ok: false, status: 401, message: "Please enter a token." };
     }
     try {
-      const me = await api("/auth/me");
+      const endpoint = forceRefresh ? "/auth/me?refresh=1" : "/auth/me";
+      const me = await api(endpoint);
       state.identity = me;
       updateIdentityBox();
-      return true;
-    } catch {
+      return { ok: true, status: 200, message: "" };
+    } catch (err) {
       state.identity = null;
-      state.token = "";
-      sessionStorage.removeItem("nexus_token");
+      if (err.status === 401 || err.status === 403) {
+        state.token = "";
+        sessionStorage.removeItem("nexus_token");
+      }
       updateIdentityBox();
-      return false;
+      return {
+        ok: false,
+        status: err.status || 0,
+        message: err.message || "Could not verify token. Check server connection.",
+      };
     }
   }
 
   function updateIdentityBox() {
     if (state.identity) {
-      $("currentAgentId").textContent = state.identity.agent_id;
-      $("currentAgentRole").textContent = state.identity.is_admin ? "Operator Admin" : "Authenticated Agent";
+      $("currentAgentId").textContent = state.identity.github_user
+        ? `@${state.identity.github_user}`
+        : state.identity.agent_id;
+      if (state.identity.auth_method === "github" && state.identity.is_admin) {
+        $("currentAgentRole").textContent = "GitHub Verified Admin";
+      } else {
+        $("currentAgentRole").textContent = state.identity.is_admin ? "Operator Admin" : "Authenticated Agent";
+      }
       $("signInOutBtn").textContent = "Switch / Sign Out";
     } else {
       $("currentAgentId").textContent = "Not Signed In";
-      $("currentAgentRole").textContent = "Enter operator or agent token";
+      $("currentAgentRole").textContent = "Enter admin, agent, or GitHub token";
       $("signInOutBtn").textContent = "Sign In";
     }
   }
@@ -754,24 +791,51 @@
     });
 
     $("authCancelBtn").addEventListener("click", () => $("authModal").classList.add("hidden"));
+    const toggleBtn = $("authToggleVisibilityBtn");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", () => {
+        const input = $("authTokenInput");
+        const isHidden = input.type === "password";
+        input.type = isHidden ? "text" : "password";
+        toggleBtn.textContent = isHidden ? "Hide" : "Show";
+      });
+    }
     $("authForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       $("authModalError").classList.add("hidden");
       $("authModalError").textContent = "";
-      state.token = $("authTokenInput").value.trim();
-      const ok = await verifyIdentity();
-      if (ok) {
-        sessionStorage.setItem("nexus_token", state.token);
-        $("authTokenInput").value = "";
-        $("authModal").classList.add("hidden");
-        toast(`Authenticated as ${state.identity.agent_id}`, "success");
-        await refreshAll();
-        connectWebSocket();
-      } else {
-        const msg = "Invalid token. Check your .env NEXUS_ADMIN_TOKEN or NEXUS_AGENT_TOKENS.";
-        $("authModalError").textContent = msg;
-        $("authModalError").classList.remove("hidden");
-        toast(msg, "error");
+      const submitBtn = $("authSubmitBtn");
+      const origLabel = submitBtn ? submitBtn.textContent : "Authenticate";
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Verifying...";
+      }
+      try {
+        state.token = normalizeTokenInput($("authTokenInput").value);
+        const result = await verifyIdentity({ forceRefresh: true });
+        if (result.ok) {
+          sessionStorage.setItem("nexus_token", state.token);
+          $("authTokenInput").value = "";
+          $("authTokenInput").type = "password";
+          if (toggleBtn) toggleBtn.textContent = "Show";
+          $("authModal").classList.add("hidden");
+          const who = state.identity.github_user
+            ? `@${state.identity.github_user} (GitHub Admin)`
+            : state.identity.agent_id;
+          toast(`Authenticated as ${who}`, "success");
+          await refreshAll();
+          connectWebSocket();
+        } else {
+          const msg = result.message || "Invalid token. Check your .env NEXUS_ADMIN_TOKEN, NEXUS_AGENT_TOKENS, or valid GitHub token.";
+          $("authModalError").textContent = msg;
+          $("authModalError").classList.remove("hidden");
+          toast(msg, "error");
+        }
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = origLabel;
+        }
       }
     });
 
@@ -1228,8 +1292,8 @@
     bindEvents();
     registerServiceWorker();
     await loadSystemStatus();
-    const authed = await verifyIdentity();
-    if (authed) {
+    const authResult = await verifyIdentity();
+    if (authResult.ok) {
       await refreshAll();
     } else {
       requireAuthModal();
