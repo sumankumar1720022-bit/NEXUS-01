@@ -25,6 +25,7 @@ except ImportError:
         httpx = None
 
 from Backend.research import build_task_plan, search_web, should_search_web, verify_reply
+from Backend.providers import generate_with_provider, provider_status
 
 from Backend.database import (
     DEFAULT_AGENTS,
@@ -119,75 +120,14 @@ def _seed_float(seed_text: str) -> float:
 
 
 def detect_available_external_provider() -> Optional[str]:
-    """Return configured external LLM provider name if an API key is present."""
-    if os.getenv("OPENAI_API_KEY", "").strip():
-        return "openai"
-    if os.getenv("GEMINI_API_KEY", "").strip():
-        return "gemini"
-    if os.getenv("ANTHROPIC_API_KEY", "").strip():
-        return "anthropic"
-    return None
+    """Return the preferred configured external provider without exposing secrets."""
+    status = provider_status()
+    return status.get("active_provider")
 
 
 async def _call_external_llm(system_prompt: str, user_prompt: str) -> Optional[Tuple[str, str]]:
-    """Attempt a single short call to an officially configured provider API.
-
-    Returns (provider_label, text) on success, or None if unavailable/failed.
-    """
-    if os.getenv("NEXUS_ENABLE_EXTERNAL_LLM", "false").lower() != "true":
-        return None
-    if httpx is None:
-        return None
-
-    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if openai_key:
-        model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    "https://api.openai.com/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {openai_key}"},
-                    json={
-                        "model": model,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "max_tokens": 220,
-                        "temperature": 0.4,
-                    },
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    text = data["choices"][0]["message"]["content"].strip()
-                    if text:
-                        return f"openai:{model}", text
-        except httpx.HTTPError:
-            pass
-
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if gemini_key:
-        model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    params={"key": gemini_key},
-                    json={
-                        "contents": [
-                            {"parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}
-                        ]
-                    },
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    if text:
-                        return f"gemini:{model}", text
-        except (httpx.HTTPError, KeyError, IndexError):
-            pass
-
-    return None
+    """Call the selected official provider, optionally falling back to another configured provider."""
+    return await generate_with_provider(system_prompt, user_prompt)
 
 
 def retrieve_relevant_context(
@@ -1758,7 +1698,7 @@ async def generate_chat_reply(
     - Supports `model_id='COUNCIL'` (all active models) or a specific agent ID.
     - Uses multi-turn history for natural follow-up conversations.
     - Grounded in live SQLite memory when `use_memory=True`.
-    - Automatically upgrades to OpenAI / Gemini when `NEXUS_ENABLE_EXTERNAL_LLM=true`
+    - Automatically upgrades to OpenAI / Gemini / Anthropic when `NEXUS_ENABLE_EXTERNAL_LLM=true`
       and an API key is configured; otherwise uses the deterministic local engine.
     - Strictly refuses to run while the Emergency Kill Switch is active.
     """

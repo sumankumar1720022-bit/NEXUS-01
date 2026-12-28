@@ -86,3 +86,17 @@ GEMINI_API_KEY=...
 - The assistant does not expose private chain-of-thought. It exposes a short decision rationale that helps the operator understand the selected approach.
 - Existing self-evolution updates bounded agent fitness/weights and learned principles from decision outcomes and operator ratings. It does not train new model capabilities or rewrite executable code by itself.
 - Future code upgrades should be generated as proposals on an isolated branch, run through automated checks, and reviewed/approved before merge. Authentication, secrets, kill-switch controls, and deployment permissions remain outside autonomous modification.
+
+
+## Multi-provider AI gateway
+
+NEXUS-01 supports server-side provider routing for OpenAI Responses, Google Gemini generateContent, and Anthropic Messages APIs. The Admin screen lets an operator choose the preferred provider, set model IDs, enable/disable fallback, and run a small connection test. Provider keys are never returned to the browser.
+
+Configure one or more keys in the private server-side `.env` file:
+- `OPENAI_API_KEY`
+- `GEMINI_API_KEY`
+- `ANTHROPIC_API_KEY`
+
+Then open **Admin → AI Provider Settings**, choose a preferred provider (or Automatic), choose model IDs available to the configured API account, save, and test the connection. NEXUS routes chat through the preferred provider and can fall back to another configured provider when enabled. If no provider is configured or all providers fail, the existing local fallback remains available.
+
+Provider preferences are saved atomically to `.env` with owner-only file permissions where supported. The UI exposes only whether a key is present—not its value. Provider tests and preference changes require operator admin access and are written to the security audit log. Keep `.env` out of Git, use HTTPS for remote deployments, set provider spending limits, and never paste API keys into chat or commit them. API usage may incur charges; account and billing administration should be handled by an authorized adult.

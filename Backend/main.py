@@ -126,6 +126,7 @@ from Backend.database import (
     update_knowledge,
     upsert_agent,
 )
+from Backend.providers import provider_status, save_provider_preferences, test_provider
 from Backend.security import (
     SecurityHeadersMiddleware,
     SlidingWindowRateLimiter,
@@ -430,6 +431,18 @@ class ChatSendRequest(BaseModel):
     use_memory: bool = Field(default=True)
 
 
+class ProviderPreferencesRequest(BaseModel):
+    provider: str = Field(default="auto", min_length=2, max_length=20)
+    fallback_enabled: bool = Field(default=True)
+    openai_model: str = Field(default="gpt-4o-mini", max_length=120)
+    gemini_model: str = Field(default="gemini-2.5-flash", max_length=120)
+    anthropic_model: str = Field(default="claude-sonnet-4-5", max_length=120)
+
+
+class ProviderTestRequest(BaseModel):
+    provider: str = Field(min_length=2, max_length=20)
+
+
 class KillSwitchRequest(BaseModel):
     kill_code: str = Field(min_length=1, max_length=200)
     reason: str = Field(default="Manual emergency shutdown", max_length=300)
@@ -665,6 +678,72 @@ async def agent_count():
 
 
 # ---------------- SYSTEM STATUS & EMERGENCY KILL CODE ----------------
+
+
+@app.get("/providers/status")
+async def ai_provider_status(identity: Dict[str, Any] = Depends(get_authenticated_identity)):
+    """Return provider names, model IDs and key-presence flags only; never return credentials."""
+    return provider_status()
+
+
+@app.put("/providers/preferences")
+async def update_ai_provider_preferences(
+    payload: ProviderPreferencesRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """Persist provider routing/model preferences. API keys remain in server-side .env only."""
+    if not identity.get("is_admin"):
+        raise HTTPException(403, "Operator admin access is required to change AI provider settings.")
+    _ensure_system_active()
+    _check_write_rate_limit(identity["agent_id"])
+    try:
+        save_provider_preferences(
+            _ENV_FILE_PATH,
+            payload.provider,
+            payload.fallback_enabled,
+            payload.openai_model,
+            payload.gemini_model,
+            payload.anthropic_model,
+        )
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    record_audit_event(
+        event_type="ai_provider_preferences_updated",
+        actor=identity["agent_id"],
+        severity="info",
+        details=f"Provider={payload.provider}; fallback={payload.fallback_enabled}. API key values were not changed.",
+    )
+    return {"message": "AI provider preferences saved.", "providers": provider_status()}
+
+
+@app.post("/providers/test")
+async def test_ai_provider_connection(
+    payload: ProviderTestRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """Test a configured provider with a minimal prompt; credentials remain server-side."""
+    if not identity.get("is_admin"):
+        raise HTTPException(403, "Operator admin access is required to test AI providers.")
+    _check_write_rate_limit(identity["agent_id"])
+    try:
+        result = await test_provider(payload.provider.strip().lower())
+        record_audit_event(
+            event_type="ai_provider_connection_test",
+            actor=identity["agent_id"],
+            severity="info",
+            details=f"Provider connection test succeeded: {payload.provider.lower()}.",
+        )
+        return result
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    except Exception:
+        record_audit_event(
+            event_type="ai_provider_connection_test_failed",
+            actor=identity["agent_id"],
+            severity="warning",
+            details=f"Provider connection test failed: {payload.provider.lower()}. No credential or response details recorded.",
+        )
+        raise HTTPException(502, "Provider connection failed. Check the server-side API key, model ID, network, and provider quota.")
 
 
 @app.get("/system/status")

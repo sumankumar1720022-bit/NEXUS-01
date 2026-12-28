@@ -426,7 +426,7 @@
       } else if (viewName === "discussions") {
         await loadDiscussions();
       } else if (viewName === "admin") {
-        await Promise.all([loadAgents(), loadTokens(), loadAuditLogs()]);
+        await Promise.all([loadAgents(), loadTokens(), loadAuditLogs(), loadProviderSettings()]);
       }
     } catch (err) {
       if (err.status === 401) {
@@ -1376,6 +1376,107 @@
     }
   }
 
+  // ---------------- MULTI-PROVIDER AI SETTINGS ----------------
+
+  async function loadProviderSettings() {
+    const result = $("providerResult");
+    try {
+      const data = await api("/providers/status");
+      const providers = data.providers || {};
+      $("providerSelect").value = data.selected_provider || "auto";
+      $("providerFallback").value = data.fallback_enabled ? "true" : "false";
+      if (providers.openai) $("openaiModel").value = providers.openai.model || "gpt-4o-mini";
+      if (providers.gemini) $("geminiModel").value = providers.gemini.model || "gemini-2.5-flash";
+      if (providers.anthropic) $("anthropicModel").value = providers.anthropic.model || "claude-sonnet-4-5";
+      const labels = { openai: "OpenAI", gemini: "Gemini", anthropic: "Claude" };
+      $("providerKeysStatus").innerHTML = Object.entries(providers).map(([name, item]) =>
+        '<div class="provider-key-status"><strong>' + (labels[name] || escapeHtml(name)) +
+        '</strong><span class="badge ' + (item.configured ? "badge-active" : "badge-warning") + '">' +
+        (item.configured ? "API key configured" : "Key missing") + '</span><small>' +
+        escapeHtml(item.key_env || "") + '</small></div>'
+      ).join("");
+      const active = data.active_provider;
+      $("providerStatusBadge").textContent = active ? "Ready · " + (labels[active] || active) : "No provider key configured";
+      $("providerStatusBadge").className = active ? "badge badge-active" : "badge badge-warning";
+      if (result) result.textContent = "";
+      const admin = Boolean(state.identity && state.identity.is_admin);
+      ["providerSelect", "providerFallback", "openaiModel", "geminiModel", "anthropicModel"].forEach(id => { $(id).disabled = !admin; });
+      $("providerPreferencesForm").querySelector('button[type="submit"]').disabled = !admin;
+      $("testProviderBtn").disabled = !admin || !active;
+      if (!admin && result) result.textContent = "Sign in with operator admin access to change or test providers.";
+    } catch (err) {
+      $("providerStatusBadge").textContent = "Status unavailable";
+      $("providerStatusBadge").className = "badge badge-warning";
+      if (result) result.textContent = err.message;
+    }
+  }
+
+  async function saveProviderPreferences(event) {
+    event.preventDefault();
+    const submit = $("providerPreferencesForm").querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      const result = await api("/providers/preferences", {
+        method: "PUT",
+        body: JSON.stringify({
+          provider: $("providerSelect").value,
+          fallback_enabled: $("providerFallback").value === "true",
+          openai_model: $("openaiModel").value.trim(),
+          gemini_model: $("geminiModel").value.trim(),
+          anthropic_model: $("anthropicModel").value.trim(),
+        }),
+      });
+      $("providerResult").textContent = result.message || "Provider preferences saved.";
+      toast("AI provider preferences saved.", "success");
+      await loadProviderSettings();
+      await loadSystemStatus();
+    } catch (err) {
+      $("providerResult").textContent = err.message;
+      toast(err.message, "error");
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  async function testSelectedProvider() {
+    const provider = $("providerSelect").value;
+    if (provider === "auto") {
+      const status = await api("/providers/status");
+      const ready = Object.entries(status.providers || {}).filter((entry) => entry[1].configured).map((entry) => entry[0]);
+      if (!ready.length) {
+        $("providerResult").textContent = "No API keys configured. Add a provider key to the server .env file first.";
+        return;
+      }
+      for (const name of ready) {
+        try {
+          const result = await api("/providers/test", { method: "POST", body: JSON.stringify({ provider: name }) });
+          $("providerResult").textContent = "Connection successful: " + result.provider;
+          toast("Provider connection successful.", "success");
+          return;
+        } catch (err) {
+          $("providerResult").textContent = name + ": " + err.message;
+        }
+      }
+      return;
+    }
+    $("testProviderBtn").disabled = true;
+    $("providerResult").textContent = "Testing provider connection…";
+    try {
+      const result = await api("/providers/test", {
+        method: "POST",
+        body: JSON.stringify({ provider }),
+      });
+      $("providerResult").textContent = "Connected successfully: " + result.provider;
+      toast("Provider connection successful.", "success");
+      await loadProviderSettings();
+    } catch (err) {
+      $("providerResult").textContent = err.message;
+      toast(err.message, "error");
+    } finally {
+      $("testProviderBtn").disabled = false;
+    }
+  }
+
   // ---------------- GOALS & SELF-HEALING ----------------
 
   async function loadGoals() {
@@ -2001,6 +2102,9 @@
     });
 
     $("refreshAuditBtn").addEventListener("click", loadAuditLogs);
+    $("providerPreferencesForm").addEventListener("submit", saveProviderPreferences);
+    $("testProviderBtn").addEventListener("click", testSelectedProvider);
+    $("refreshProvidersBtn").addEventListener("click", loadProviderSettings);
   }
 
   function registerServiceWorker() {
