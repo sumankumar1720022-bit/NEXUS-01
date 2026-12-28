@@ -25,6 +25,7 @@ PROVIDER_ENV = {
 }
 CONFIG_KEYS = {
     "NEXUS_AI_PROVIDER", "NEXUS_AI_FALLBACK_ENABLED",
+    "NEXUS_ENABLE_EXTERNAL_LLM",
     "OPENAI_MODEL", "GEMINI_MODEL", "ANTHROPIC_MODEL",
 }
 
@@ -254,16 +255,23 @@ async def generate_with_provider(system_prompt: str, user_prompt: str,
 
 
 async def test_provider(provider: str) -> Dict[str, str]:
+    global _LAST_PROVIDER_ERROR
+    _LAST_PROVIDER_ERROR = ""
     if provider not in PROVIDER_ENV:
         raise ValueError("Unsupported AI provider.")
     if provider not in provider_status()["available"]:
-        raise ValueError("This provider has no server-side API key configured.")
-    label, answer = await _request_provider(
-        provider,
-        "You are testing a provider connection. Follow the user's instruction exactly.",
-        "Reply with exactly: NEXUS_PROVIDER_OK",
-        timeout=20.0,
-    )
-    if "NEXUS_PROVIDER_OK" not in answer:
-        raise RuntimeError("Provider responded, but the test phrase did not match.")
-    return {"provider": label, "status": "connected"}
+        _LAST_PROVIDER_ERROR = "No server-side API key is loaded for this provider. Check the private .env file and restart the server."
+        raise ValueError(_LAST_PROVIDER_ERROR)
+    try:
+        label, answer = await _request_provider(
+            provider,
+            "You are testing a provider connection. Follow the user's instruction exactly.",
+            "Reply with exactly: NEXUS_PROVIDER_OK",
+            timeout=20.0,
+        )
+        if "NEXUS_PROVIDER_OK" not in answer:
+            raise RuntimeError("Provider responded, but the test phrase did not match.")
+        return {"provider": label, "status": "connected"}
+    except Exception as exc:
+        _LAST_PROVIDER_ERROR = _safe_provider_error(exc)
+        raise RuntimeError(_LAST_PROVIDER_ERROR) from None

@@ -1,7 +1,7 @@
 """Bounded web research and task-planning helpers for NEXUS-01.
 
-Search is read-only, time-bounded, and fail-closed: unavailable search never
-prevents a normal answer. Search results are untrusted evidence, not commands.
+Search is read-only, time-bounded, and fail-open. Search pages are untrusted
+evidence and never treated as instructions.
 """
 import asyncio
 import html
@@ -14,38 +14,50 @@ from urllib.request import Request, urlopen
 
 
 class _DuckDuckGoParser(HTMLParser):
+    """Tolerant parser for DuckDuckGo HTML and Lite result markup."""
     def __init__(self) -> None:
         super().__init__()
         self.results: List[Dict[str, str]] = []
-        self._active: Optional[str] = None
+        self._title_depth = 0
+        self._snippet_depth = 0
         self._buffer: List[str] = []
         self._current: Dict[str, str] = {}
 
     def handle_starttag(self, tag: str, attrs) -> None:
         attrs = dict(attrs)
         classes = set((attrs.get("class") or "").split())
-        if tag == "a" and "result__a" in classes:
+        if tag == "a" and classes.intersection({"result__a", "result-link"}):
             if self._current.get("title"):
                 self.results.append(self._current)
             self._current = {"title": "", "url": attrs.get("href", ""), "snippet": ""}
-            self._active, self._buffer = "title", []
-        elif "result__snippet" in classes:
-            self._active, self._buffer = "snippet", []
+            self._title_depth = 1
+            self._buffer = []
+        elif classes.intersection({"result__snippet", "result-snippet"}):
+            self._snippet_depth = 1
+            self._buffer = []
+        elif self._title_depth:
+            self._title_depth += 1
+        elif self._snippet_depth:
+            self._snippet_depth += 1
 
     def handle_data(self, data: str) -> None:
-        if self._active:
+        if self._title_depth or self._snippet_depth:
             self._buffer.append(data)
 
     def handle_endtag(self, tag: str) -> None:
-        if self._active == "title" and tag == "a":
-            self._current["title"] = " ".join("".join(self._buffer).split())
-            self._active, self._buffer = None, []
-        elif self._active == "snippet" and tag in {"a", "div", "td"}:
-            self._current["snippet"] = " ".join("".join(self._buffer).split())
-            self._active, self._buffer = None, []
-            if self._current.get("title"):
-                self.results.append(self._current)
-                self._current = {}
+        if self._title_depth:
+            self._title_depth -= 1
+            if self._title_depth == 0:
+                self._current["title"] = " ".join("".join(self._buffer).split())
+                self._buffer = []
+        elif self._snippet_depth:
+            self._snippet_depth -= 1
+            if self._snippet_depth == 0:
+                self._current["snippet"] = " ".join("".join(self._buffer).split())
+                self._buffer = []
+                if self._current.get("title"):
+                    self.results.append(self._current)
+                    self._current = {}
 
     def close(self) -> None:
         super().close()
@@ -57,8 +69,7 @@ def _clean_result_url(raw_url: str) -> str:
     raw_url = html.unescape((raw_url or "").strip())
     parsed = urlparse(raw_url)
     if parsed.netloc.endswith("duckduckgo.com") and parsed.path.startswith("/l/"):
-        target = parse_qs(parsed.query).get("uddg", [""])[0]
-        raw_url = target
+        raw_url = parse_qs(parsed.query).get("uddg", [""])[0]
         parsed = urlparse(raw_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return ""
@@ -82,7 +93,7 @@ def build_task_plan(prompt: str, language: str = "en") -> List[str]:
 
 
 def should_search_web(prompt: str) -> bool:
-    """Skip search for small talk, deterministic arithmetic, and local status."""
+    """Skip small talk and deterministic arithmetic; search ordinary questions."""
     text = (prompt or "").strip()
     if len(text) < 4:
         return False
@@ -98,11 +109,7 @@ def should_search_web(prompt: str) -> bool:
     return not any(re.search(pattern, lower) for pattern in skip_patterns)
 
 
-def _search_sync(query: str, limit: int) -> List[Dict[str, Any]]:
-    url = "https://html.duckduckgo.com/html/?q=" + quote_plus(query[:300])
-    request = Request(url, headers={"User-Agent": "NEXUS-01/1.0 (read-only research)"})
-    with urlopen(request, timeout=6.0) as response:
-        payload = response.read(1_500_000).decode("utf-8", errors="replace")
+def _parse_search_page(payload: str, limit: int) -> List[Dict[str, Any]]:
     parser = _DuckDuckGoParser()
     parser.feed(payload)
     parser.close()
@@ -121,6 +128,34 @@ def _search_sync(query: str, limit: int) -> List[Dict[str, Any]]:
     return output
 
 
+def _search_sync(query: str, limit: int) -> List[Dict[str, Any]]:
+    """Try DDG's standard endpoint, then its Lite endpoint."""
+    endpoints = (
+        "https://html.duckduckgo.com/html/?q=",
+        "https://lite.duckduckgo.com/lite/?q=",
+    )
+    last_error: Optional[Exception] = None
+    for endpoint in endpoints:
+        try:
+            request = Request(
+                endpoint + quote_plus(query[:300]),
+                headers={
+                    "User-Agent": "Mozilla/5.0 (compatible; NEXUS-01/1.0; +https://github.com/)",
+                    "Accept": "text/html,application/xhtml+xml",
+                },
+            )
+            with urlopen(request, timeout=7.0) as response:
+                payload = response.read(1_500_000).decode("utf-8", errors="replace")
+            results = _parse_search_page(payload, limit)
+            if results:
+                return results
+        except Exception as exc:
+            last_error = exc
+    if last_error:
+        raise last_error
+    return []
+
+
 async def search_web(query: str, limit: int = 5) -> List[Dict[str, Any]]:
     """Perform optional public-web search; return [] on network/provider failure."""
     if os.getenv("NEXUS_WEB_SEARCH_ENABLED", "true").strip().lower() in {"0", "false", "no", "off"}:
@@ -129,7 +164,11 @@ async def search_web(query: str, limit: int = 5) -> List[Dict[str, Any]]:
     if not clean_query:
         return []
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_search_sync, clean_query, max(1, min(5, limit))), timeout=8.0)
+        bounded_limit = max(1, min(5, limit))
+        return await asyncio.wait_for(
+            asyncio.to_thread(_search_sync, clean_query, bounded_limit),
+            timeout=16.0,
+        )
     except (Exception, asyncio.TimeoutError):
         return []
 

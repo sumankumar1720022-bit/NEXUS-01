@@ -116,3 +116,49 @@ def test_provider_error_classifies_quota_and_timeout():
         pass
 
     assert "timed out" in _safe_provider_error(ReadTimeout()).lower()
+
+
+
+def test_duckduckgo_parser_extracts_standard_and_lite_results():
+    from Backend.research import _parse_search_page
+
+    standard = """
+    <a class="result__a" href="https://example.com/a">Example result</a>
+    <a class="result__snippet">Useful summary</a>
+    """
+    results = _parse_search_page(standard, 5)
+    assert results[0]["title"] == "Example result"
+    assert results[0]["url"] == "https://example.com/a"
+
+    lite = """
+    <a class="result-link" href="https://example.org/b">Lite result</a>
+    <td class="result-snippet">Lite summary</td>
+    """
+    results = _parse_search_page(lite, 5)
+    assert results[0]["title"] == "Lite result"
+    assert results[0]["snippet"] == "Lite summary"
+
+
+def test_search_intent_patterns_still_work():
+    assert should_search_web("What is AI?") is True
+    assert should_search_web("latest technology news") is True
+    assert should_search_web("Hello!") is False
+
+
+
+def test_provider_preferences_normalize_external_llm_flag(tmp_path, monkeypatch):
+    from Backend.providers import save_provider_preferences
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "NEXUS_ENABLE_EXTERNAL_LLM=false\n"
+        "NEXUS_ENABLE_EXTERNAL_LLM=false\n"
+        "OPENAI_API_KEY=private-key-placeholder\n",
+        encoding="utf-8",
+    )
+    save_provider_preferences(
+        env_file, "openai", True, "gpt-4o-mini", "gemini-2.5-flash", "claude-sonnet-4-5"
+    )
+    lines = env_file.read_text(encoding="utf-8").splitlines()
+    assert lines.count("NEXUS_ENABLE_EXTERNAL_LLM=true") == 1
+    assert not any(line == "NEXUS_ENABLE_EXTERNAL_LLM=false" for line in lines)
