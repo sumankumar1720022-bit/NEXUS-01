@@ -126,7 +126,7 @@ from Backend.database import (
     update_knowledge,
     upsert_agent,
 )
-from Backend.providers import provider_status, save_provider_preferences, test_provider
+from Backend.providers import (\n    delete_provider_credential, provider_status, save_provider_credential,\n    save_provider_preferences, test_provider,\n)
 from Backend.security import (
     SecurityHeadersMiddleware,
     SlidingWindowRateLimiter,
@@ -442,6 +442,11 @@ class ProviderPreferencesRequest(BaseModel):
 class ProviderTestRequest(BaseModel):
     provider: str = Field(min_length=2, max_length=20)
 
+class ProviderCredentialRequest(BaseModel):
+    provider: str = Field(min_length=2, max_length=20)
+    api_key: str = Field(min_length=1, max_length=4096)
+
+
 
 class KillSwitchRequest(BaseModel):
     kill_code: str = Field(min_length=1, max_length=200)
@@ -714,6 +719,53 @@ async def update_ai_provider_preferences(
         details=f"Provider={payload.provider}; fallback={payload.fallback_enabled}. API key values were not changed.",
     )
     return {"message": "AI provider preferences saved.", "providers": provider_status()}
+
+
+@app.put("/providers/credentials")
+async def save_ai_provider_credential(
+    payload: ProviderCredentialRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """Save an AI provider key to the private server .env; never return the secret."""
+    if not identity.get("is_admin"):
+        raise HTTPException(403, "Operator admin access is required to manage API keys.")
+    _ensure_system_active()
+    _check_write_rate_limit(identity["agent_id"])
+    provider = payload.provider.strip().lower()
+    try:
+        save_provider_credential(_ENV_FILE_PATH, provider, payload.api_key)
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    record_audit_event(
+        event_type="ai_provider_credential_updated",
+        actor=identity["agent_id"],
+        severity="warning",
+        details=f"Updated {provider} API credential. Secret value was not recorded.",
+    )
+    return {"message": f"{provider.title()} API key saved on the server.", "providers": provider_status()}
+
+
+@app.delete("/providers/credentials/{provider}")
+async def delete_ai_provider_credential(
+    provider: str,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """Delete a provider key from the private server .env and active runtime."""
+    if not identity.get("is_admin"):
+        raise HTTPException(403, "Operator admin access is required to manage API keys.")
+    _ensure_system_active()
+    _check_write_rate_limit(identity["agent_id"])
+    try:
+        delete_provider_credential(_ENV_FILE_PATH, provider)
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    record_audit_event(
+        event_type="ai_provider_credential_deleted",
+        actor=identity["agent_id"],
+        severity="warning",
+        details=f"Deleted {provider.lower()} API credential.",
+    )
+    return {"message": f"{provider.title()} API key deleted.", "providers": provider_status()}
 
 
 @app.post("/providers/test")
