@@ -289,8 +289,9 @@ def retrieve_relevant_context(
         })
 
     candidates.sort(key=lambda item: (item["score"], item["created_at"]), reverse=True)
-    matched = [c for c in candidates if c["score"] > 0.5] if query_tokens else candidates
-    selected = (matched if matched else candidates)[:max_sources]
+    # Never substitute unrelated memories when the query has no meaningful match.
+    matched = [c for c in candidates if c["score"] > 0.5] if query_tokens else []
+    selected = matched[:max_sources]
 
     meta = {
         "counts": get_all_counts(db_path=db_path),
@@ -1704,6 +1705,56 @@ def _build_local_chat_reply(
     return answer
 
 
+
+def _build_local_evidence_answer(prompt: str, web_sources: List[Dict[str, Any]], lang: str) -> str:
+    """Answer the question first using safe local knowledge or relevant public snippets."""
+    q = (prompt or "").lower()
+    if re.search(r"\bwhat is (an? )?ai\b|\bdefine ai\b|\bartificial intelligence\b", q):
+        if lang == "hi":
+            parts = [
+                "**सीधा जवाब:** आर्टिफिशियल इंटेलिजेंस (AI) ऐसी तकनीक है जिसमें कंप्यूटर सिस्टम डेटा से पैटर्न सीखकर ऐसे काम करते हैं जिनमें सामान्यतः मानव बुद्धि की जरूरत होती है—जैसे भाषा समझना, चित्र पहचानना और सवालों के जवाब देना।",
+                "**यह कैसे काम करता है:** AI एल्गोरिदम और डेटा का उपयोग करता है। Machine Learning उदाहरणों से पैटर्न सीखता है; Generative AI नया टेक्स्ट, चित्र या कोड बना सकता है।",
+                "**मेरा सुझाव:** AI को सहायक मानें, अचूक सत्य नहीं। महत्वपूर्ण जानकारी भरोसेमंद स्रोतों से जाँचें।",
+                "**संक्षिप्त तरीका:** पहले परिभाषा, फिर काम करने का आधार और उसके उपयोग समझे।",
+            ]
+        elif lang == "hinglish":
+            parts = [
+                "**Seedha jawab:** Artificial Intelligence (AI) aisi technology hai jisme computer systems data se patterns seekhkar aise tasks karte hain jinmein aam taur par human intelligence chahiye—jaise language samajhna, images pehchanna aur questions answer karna.",
+                "**Kaise kaam karta hai:** AI algorithms aur data use karta hai. Machine Learning examples se patterns seekhta hai; Generative AI naya text, images ya code bana sakta hai.",
+                "**Mera suggestion:** AI ko helpful assistant samjhein, infallible authority nahi. Important facts verify karein.",
+                "**Approach:** Pehle definition, phir working principle aur practical uses.",
+            ]
+        else:
+            parts = [
+                "**Direct answer:** Artificial intelligence (AI) is technology that enables computer systems to perform tasks commonly associated with human intelligence, such as understanding language, recognizing patterns, interpreting images, and supporting decisions.",
+                "**How it works:** AI systems use algorithms and data. Machine learning finds patterns from examples, while generative AI can create new text, images, audio, or code.",
+                "**My recommendation:** Treat AI as a useful assistant, not an infallible authority. Verify important claims against reliable sources.",
+                "**Approach:** Define AI first, then explain how it works and where it is used.",
+            ]
+        answer = "\n\n".join(parts)
+    else:
+        snippets = [s for s in web_sources[:3] if s.get("snippet")]
+        if not snippets:
+            return ""
+        if lang == "hi":
+            answer = "**सीधा जवाब:** उपलब्ध सार्वजनिक खोज परिणामों के आधार पर:\n\n"
+            answer += "\n\n".join(f"- {s.get('snippet','')}" for s in snippets)
+            answer += "\n\n**सुझाव:** महत्वपूर्ण दावों को मूल स्रोत पर जाँचें।\n\n**तरीका:** सवाल से जुड़े परिणामों का संक्षिप्त सार बनाया।"
+        elif lang == "hinglish":
+            answer = "**Seedha jawab:** Available public search results ke basis par:\n\n"
+            answer += "\n\n".join(f"- {s.get('snippet','')}" for s in snippets)
+            answer += "\n\n**Suggestion:** Important claims ko original sources par verify karein.\n\n**Approach:** Relevant results ka short synthesis banaya."
+        else:
+            answer = "**Direct answer:** Based on the available public search results:\n\n"
+            answer += "\n\n".join(f"- {s.get('snippet','')}" for s in snippets)
+            answer += "\n\n**Recommendation:** Open the original sources to verify important claims.\n\n**Approach:** I selected results related to your question and summarized their snippets."
+    if web_sources:
+        links = [f"- [{i}] [{s.get('title','Source')}]({s.get('url','')})" for i,s in enumerate(web_sources[:3],1) if s.get("url")]
+        if links:
+            answer += "\n\n**Sources:**\n" + "\n".join(links)
+    return answer
+
+
 async def generate_chat_reply(
     prompt: str,
     model_id: str = "COUNCIL",
@@ -1869,6 +1920,9 @@ async def generate_chat_reply(
             lang=lang,
             db_path=db_path,
         )
+        evidence_answer = _build_local_evidence_answer(clean_prompt, web_sources, lang)
+        if evidence_answer:
+            reply_text = evidence_answer
 
     # Surface retrieved evidence in local mode instead of presenting it as model knowledge.
     if web_sources:

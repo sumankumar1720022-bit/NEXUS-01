@@ -1848,3 +1848,25 @@ th {
     padding: 16px 14px 40px;
   }
 }
+
+
+/* Clearer, more readable Live Room answers on mobile and desktop. */
+.chat-msg.ai-reply {
+  max-width: min(92%, 820px);
+  padding: 14px 16px;
+  line-height: 1.62;
+}
+.chat-msg.ai-reply .gpt-prose {
+  font-size: 14.5px;
+  line-height: 1.7;
+}
+.chat-msg.ai-reply .gpt-prose p:first-child { margin-top: 0; }
+.chat-msg.ai-reply .gpt-prose p:last-child { margin-bottom: 0; }
+.chat-composer input { min-width: 0; font-size: 14px; }
+@media (max-width: 640px) {
+  .chat-shell { height: calc(100dvh - 230px); min-height: 360px; }
+  .chat-feed { padding: 12px 10px; }
+  .chat-msg { max-width: 94%; }
+  .chat-msg.ai-reply { max-width: 96%; }
+  .chat-composer { padding: 10px; gap: 8px; }
+}
