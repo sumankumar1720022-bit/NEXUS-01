@@ -1508,6 +1508,9 @@ async def send_chat_message_api(
             "generation": reply["generation"],
             "sources": reply["sources"],
             "agent_thoughts": reply["agent_thoughts"],
+            "approach": reply.get("approach", []),
+            "web_sources": reply.get("web_sources", []),
+            "verification": reply.get("verification", {}),
         }
         assistant_record = add_chat_message(
             session_id=session_id,
