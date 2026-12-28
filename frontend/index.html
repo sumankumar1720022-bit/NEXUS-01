@@ -597,6 +597,58 @@
             </div>
           </div>
 
+          <div class="panel provider-panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">AI Provider Settings</h3>
+                <p class="muted">Connect OpenAI, Gemini, or Claude through server-side API keys. Keys are never displayed in this app.</p>
+              </div>
+              <span id="providerStatusBadge" class="badge badge-warning">Checking providers…</span>
+            </div>
+            <form id="providerPreferencesForm">
+              <div class="form-row">
+                <div class="field">
+                  <label for="providerSelect">Preferred provider</label>
+                  <select id="providerSelect">
+                    <option value="auto">Automatic (first available)</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="anthropic">Anthropic Claude</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="providerFallback">Automatic fallback</label>
+                  <select id="providerFallback">
+                    <option value="true">Enabled — try another configured provider</option>
+                    <option value="false">Disabled — use preferred only</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="openaiModel">OpenAI model ID</label>
+                  <input id="openaiModel" maxlength="120" value="gpt-4o-mini" placeholder="Model ID from your API account" />
+                </div>
+                <div class="field">
+                  <label for="geminiModel">Gemini model ID</label>
+                  <input id="geminiModel" maxlength="120" value="gemini-2.5-flash" placeholder="Model ID from your API account" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="anthropicModel">Claude model ID</label>
+                <input id="anthropicModel" maxlength="120" value="claude-sonnet-4-5" placeholder="Model ID from your API account" />
+              </div>
+              <div id="providerKeysStatus" class="provider-key-grid"></div>
+              <div class="inline-actions">
+                <button class="btn btn-primary" type="submit">Save provider preferences</button>
+                <button class="btn btn-ghost" id="testProviderBtn" type="button">Test selected provider</button>
+                <button class="btn btn-ghost" id="refreshProvidersBtn" type="button">Refresh status</button>
+              </div>
+              <p class="muted provider-help">API keys are set only on the server in the private .env file: OPENAI_API_KEY, GEMINI_API_KEY, ANTHROPIC_API_KEY. Never paste keys into chat or commit them to GitHub. Provider usage may incur charges; use an account managed by an authorized adult and review its billing limits.</p>
+              <p id="providerResult" class="provider-result" role="status" aria-live="polite"></p>
+            </form>
+          </div>
+
           <div class="panel-grid">
             <div class="panel">
               <div class="panel-header">
