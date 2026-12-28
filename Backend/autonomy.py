@@ -1896,6 +1896,10 @@ async def generate_chat_reply(
             else:
                 reply_text = "I understood your question, but no hosted AI provider is active and the local engine cannot answer this reliably. Check the provider connection in Admin → AI Provider Settings."
 
+        diagnostic = last_provider_error()
+        if diagnostic:
+            reply_text += "\\n\\n**AI provider diagnostic:** " + diagnostic
+
     # Surface retrieved evidence in local mode instead of presenting it as model knowledge.
     if web_sources:
         evidence_lines = "\n".join(
