@@ -736,14 +736,15 @@ async def test_ai_provider_connection(
         return result
     except ValueError as err:
         raise HTTPException(422, str(err))
-    except Exception:
+    except Exception as err:
+        safe_detail = str(err)[:240] or "Provider connection failed."
         record_audit_event(
             event_type="ai_provider_connection_test_failed",
             actor=identity["agent_id"],
             severity="warning",
-            details=f"Provider connection test failed: {payload.provider.lower()}. No credential or response details recorded.",
+            details=f"Provider connection test failed: {payload.provider.lower()}. Diagnostic: {safe_detail}",
         )
-        raise HTTPException(502, "Provider connection failed. Check the server-side API key, model ID, network, and provider quota.")
+        raise HTTPException(502, f"Provider connection failed: {safe_detail}")
 
 
 @app.get("/system/status")
