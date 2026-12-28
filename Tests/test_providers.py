@@ -116,3 +116,30 @@ def test_provider_error_classifies_quota_and_timeout():
         pass
 
     assert "timed out" in _safe_provider_error(ReadTimeout()).lower()
+
+
+
+def test_duckduckgo_parser_extracts_standard_and_lite_results():
+    from Backend.research import _parse_search_page
+
+    standard = """
+    <a class="result__a" href="https://example.com/a">Example result</a>
+    <a class="result__snippet">Useful summary</a>
+    """
+    results = _parse_search_page(standard, 5)
+    assert results[0]["title"] == "Example result"
+    assert results[0]["url"] == "https://example.com/a"
+
+    lite = """
+    <a class="result-link" href="https://example.org/b">Lite result</a>
+    <td class="result-snippet">Lite summary</td>
+    """
+    results = _parse_search_page(lite, 5)
+    assert results[0]["title"] == "Lite result"
+    assert results[0]["snippet"] == "Lite summary"
+
+
+def test_search_intent_patterns_still_work():
+    assert should_search_web("What is AI?") is True
+    assert should_search_web("latest technology news") is True
+    assert should_search_web("Hello!") is False
