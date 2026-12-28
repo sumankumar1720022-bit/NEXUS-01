@@ -50,3 +50,8 @@ Configure `NEXUS_WEB_SEARCH_ENABLED=false` to disable web search. The default is
 ## 6. Self-Improvement Boundary
 
 The existing evolution loop may update bounded agent traits, fitness/decision weights, generation counters, and learned principles. It must not rewrite executable files, grant permissions, rotate credentials, disable the Kill Switch, or change security policy. Code-level improvements should be generated on an isolated branch, tested in CI, and merged by the repository operator after review. Keep audit logs, least-privilege tool access, timeouts, and rollback paths for any future write-capable agent tools.
+
+
+## 7. In-App AI Provider Credential Management
+
+The Admin > AI Provider Settings panel can save, replace, and delete OpenAI and Gemini API keys without editing source code. Credential write endpoints require an authenticated operator admin identity and are rate-limited. Keys are written only to the private server-side `.env` file using an atomic replacement, with restrictive file permissions where supported; values are never returned to the browser or written to audit logs. The server runtime is updated immediately after a successful save or delete. The deployment must use a persistent, access-controlled filesystem for `.env`, keep `.env` excluded from version control, and back up secrets securely. This is filesystem-protected plaintext storage, not application-level encryption; deployments requiring encryption at rest should use a managed secrets store or encrypted volume.
