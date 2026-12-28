@@ -173,7 +173,7 @@ def test_provider_credentials_can_be_saved_and_deleted_without_exposure(tmp_path
     )
 
     env_file = tmp_path / ".env"
-    env_file.write_text("CUSTOM_SETTING=keep-me\\n", encoding="utf-8")
+    env_file.write_text("CUSTOM_SETTING=keep-me\n", encoding="utf-8")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     save_provider_credential(env_file, "openai", "sk-test-secret-value")
