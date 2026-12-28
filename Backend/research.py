@@ -90,7 +90,7 @@ def should_search_web(prompt: str) -> bool:
     if re.fullmatch(r"[\d\s+\-*/().%^×÷=,?]+", text):
         return False
     skip_patterns = (
-        r"^(hi|hello|hey|namaste|namaskar|thanks|thank you|shukriya)\b",
+        r"^(hi|hello|hey|namaste|namaskar|thanks|thank you|shukriya|how are you|kaise ho)\b",
         r"\b(who are you|what can you do|system status|health check|generation status)\b",
     )
     return not any(re.search(pattern, lower) for pattern in skip_patterns)
