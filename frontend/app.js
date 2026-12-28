@@ -101,16 +101,28 @@
       headers.Authorization = `Bearer ${state.token}`;
     }
     const resp = await fetch(path, { ...fetchOptions, headers });
+    const rawBody = await resp.text();
     let data = {};
-    try {
-      data = await resp.json();
-    } catch {
-      data = {};
+    if (rawBody) {
+      try {
+        data = JSON.parse(rawBody);
+      } catch {
+        data = {};
+      }
     }
     if (!resp.ok) {
-      const detail = data.detail || `HTTP ${resp.status}`;
-      const err = new Error(detail);
+      const detail = typeof data.detail === "string"
+        ? data.detail
+        : (data.detail && typeof data.detail === "object"
+          ? (data.detail.message || data.detail.msg || "The server rejected the request.")
+          : `Request failed (HTTP ${resp.status}).`);
+      const retryAfter = resp.headers.get("Retry-After");
+      const message = resp.status === 429 && retryAfter
+        ? `${detail} Try again in ${retryAfter} seconds.`
+        : detail;
+      const err = new Error(message);
       err.status = resp.status;
+      err.requestPath = path;
       throw err;
     }
     return data;
@@ -629,7 +641,7 @@
           ? `
             <details class="thoughts-disclosure">
               <summary>
-                <span>Council thoughts · ${thoughts.length} models</span>
+                <span>Council role perspectives · ${thoughts.length} roles</span>
                 <span>Inspect</span>
               </summary>
               <div class="thoughts-disclosure-body">
@@ -1462,21 +1474,35 @@
   async function testSelectedProvider() {
     const provider = $("providerSelect").value;
     if (provider === "auto") {
-      const status = await api("/providers/status");
-      const ready = Object.entries(status.providers || {}).filter((entry) => entry[1].configured).map((entry) => entry[0]);
-      if (!ready.length) {
-        $("providerResult").textContent = "No API keys configured. Add a provider key to the server .env file first.";
-        return;
-      }
-      for (const name of ready) {
-        try {
-          const result = await api("/providers/test", { method: "POST", body: JSON.stringify({ provider: name }) });
-          $("providerResult").textContent = "Connection successful: " + result.provider;
-          toast("Provider connection successful.", "success");
+      const button = $("testProviderBtn");
+      button.disabled = true;
+      $("providerResult").textContent = "Checking configured providers…";
+      try {
+        const status = await api("/providers/status");
+        const ready = Object.entries(status.providers || {}).filter((entry) => entry[1].configured).map((entry) => entry[0]);
+        if (!ready.length) {
+          $("providerResult").textContent = "No API keys configured. Add a provider key to the server .env file first.";
           return;
-        } catch (err) {
-          $("providerResult").textContent = name + ": " + err.message;
         }
+        const failures = [];
+        for (const name of ready) {
+          try {
+            const result = await api("/providers/test", { method: "POST", body: JSON.stringify({ provider: name }) });
+            $("providerResult").textContent = "Connection successful: " + result.provider;
+            toast("Provider connection successful.", "success");
+            await loadProviderSettings();
+            return;
+          } catch (err) {
+            failures.push(name + ": " + err.message);
+          }
+        }
+        $("providerResult").textContent = "No provider connection succeeded. " + failures.join(" | ");
+        toast("Provider connection failed. Review the diagnostic.", "error");
+      } catch (err) {
+        $("providerResult").textContent = err.message;
+        toast(err.message, "error");
+      } finally {
+        button.disabled = false;
       }
       return;
     }
