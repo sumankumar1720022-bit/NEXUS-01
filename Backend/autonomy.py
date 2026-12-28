@@ -1288,3 +1288,632 @@ async def run_full_ai_cycle(
         "healing": healing,
         "evolution": evolution,
     }
+
+
+# ---------------- CONVERSATIONAL AI CHAT ENGINE ----------------
+
+
+def _try_safe_math(text: str) -> Optional[str]:
+    """Safely evaluate simple arithmetic expressions using Python AST (never eval).
+
+    Returns a formatted result string if the prompt contains a clean math expression,
+    otherwise returns None.
+    """
+    import ast
+    import operator
+
+    # Extract candidate arithmetic expression from common phrasings
+    candidate = text.strip().rstrip("?!.= ")
+    candidate = re.sub(
+        r"^(what\s+is|calculate|compute|solve|eval|kitna\s+hai|kitna\s+hoga|hisab|calc)\s+",
+        "",
+        candidate,
+        flags=re.IGNORECASE,
+    ).strip()
+    candidate = re.sub(r"\s+(kitna\s+hai|kitna\s+hoga|hai|hoga|equals?)$", "", candidate, flags=re.IGNORECASE).strip()
+    candidate = candidate.replace("×", "*").replace("÷", "/")
+
+    if not candidate or len(candidate) > 80:
+        return None
+    # Require at least one operator and only safe math characters
+    if not re.fullmatch(r"[\d\s+\-*/().%^]+", candidate):
+        return None
+    if not re.search(r"[+\-*/%^]", candidate):
+        return None
+
+    expr = candidate.replace("^", "**")
+    allowed_ops = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+        ast.Pow: operator.pow,
+    }
+    allowed_unary = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+    def _eval_node(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval_node(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in allowed_unary:
+            return allowed_unary[type(node.op)](_eval_node(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in allowed_ops:
+            left = _eval_node(node.left)
+            right = _eval_node(node.right)
+            if isinstance(node.op, ast.Pow) and (abs(right) > 100 or abs(left) > 1_000_000):
+                raise ValueError("Exponent too large")
+            if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
+                raise ZeroDivisionError("division by zero")
+            res = allowed_ops[type(node.op)](left, right)
+            if abs(res) > 1e18:
+                raise ValueError("Result overflow")
+            return res
+        raise ValueError("Unsupported syntax")
+
+    try:
+        tree = ast.parse(expr, mode="eval")
+        value = _eval_node(tree)
+        if value == int(value):
+            return f"{candidate} = **{int(value):,}**"
+        return f"{candidate} = **{round(value, 6):g}**"
+    except (SyntaxError, ValueError, ZeroDivisionError, OverflowError):
+        return None
+
+
+def _is_greeting(text: str) -> bool:
+    cleaned = re.sub(r"[^a-zA-Z\u0900-\u097f\s]", "", text.lower()).strip()
+    if not cleaned:
+        return False
+    words = cleaned.split()
+    greetings = {
+        "hi", "hello", "hey", "yo", "hii", "hiii", "namaste", "namaskar",
+        "salaam", "good morning", "good afternoon", "good evening",
+        "how are you", "kaise ho", "kya haal", "sup", "hola",
+    }
+    return cleaned in greetings or (len(words) <= 3 and words[0] in {"hi", "hello", "hey", "namaste", "namaskar"})
+
+
+def _is_thanks(text: str) -> bool:
+    cleaned = text.lower()
+    return bool(re.search(r"\b(thanks|thank you|thx|shukriya|dhanyavad|dhanyavaad|awesome|great job)\b", cleaned))
+
+
+def _is_identity_question(text: str) -> bool:
+    cleaned = text.lower()
+    return bool(re.search(
+        r"(who are you|what are you|what can you do|your name|tum kaun|aap kaun|kya kar sakte|introduce yourself|about yourself|tell me about you)",
+        cleaned,
+    ))
+
+
+def _is_status_question(text: str) -> bool:
+    cleaned = text.lower()
+    return bool(re.search(
+        r"\b(status|health|healthy|working|running|stats|summary|metrics|generation|goals|kill code|kill switch|lockdown|overview|dashboard|report|kitne|aaj ka)\b",
+        cleaned,
+    ))
+
+
+def _is_code_question(text: str) -> bool:
+    cleaned = text.lower()
+    return bool(re.search(
+        r"\b(code|python|javascript|js|html|css|api|endpoint|bug|error|debug|fix|function|script|sql|database|fastapi|react|android|apk|git|github|deploy|regex|program)\b",
+        cleaned,
+    ))
+
+
+def _is_comparison_question(text: str) -> bool:
+    cleaned = text.lower()
+    return bool(re.search(
+        r"\b(vs|versus|compare|difference|better|best|choose|option|pros|cons|should i|kaun sa|kaunsa|fark|behtar)\b",
+        cleaned,
+    ))
+
+
+def _build_local_chat_reply(
+    prompt: str,
+    model_id: str,
+    selected_agent: Optional[Dict[str, Any]],
+    sources: List[Dict[str, Any]],
+    meta: Dict[str, Any],
+    agent_thoughts: List[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+    lang: str,
+    db_path=None,
+) -> str:
+    """Generate a natural, structured, context-aware reply using the local engine.
+
+    Respects the user's language (English, Hindi, Hinglish), active model persona,
+    recent conversation turns, and live NEXUS-01 database records.
+    """
+    is_hi = lang == "hi"
+    is_hing = lang == "hinglish"
+    is_council = model_id == "COUNCIL"
+    speaker = "NEXUS Council" if is_council else (selected_agent["display_name"] if selected_agent else model_id)
+    role_label = "Multi-Agent AI Council" if is_council else (selected_agent.get("role", "AI Assistant") if selected_agent else "AI Assistant")
+
+    counts = meta["counts"]
+    gen = meta["latest_generation"]
+    lower = prompt.lower()
+
+    # 1. Safe arithmetic calculation
+    math_res = _try_safe_math(prompt)
+    if math_res:
+        if is_hi:
+            return f"यहाँ सही उत्तर है:\n\n{math_res}\n\nकोई और हिसाब या सवाल पूछना हो तो बेझिझक लिखें।"
+        if is_hing:
+            return f"Ye raha sahi calculation:\n\n{math_res}\n\nKoi aur sawaal ya calculation ho to seedha puch sakte ho!"
+        return f"Here is the result:\n\n{math_res}\n\nFeel free to ask a follow-up question or another calculation."
+
+    # 2. Greetings
+    if _is_greeting(prompt):
+        if is_hi:
+            return (
+                f"नमस्ते! मैं **{speaker}** ({role_label}) हूँ — NEXUS-01 (Gen {gen})।\n\n"
+                "आप मुझसे हिंदी, इंग्लिश या हिंग्लिश में कुछ भी बेझिझक पूछ सकते हैं:\n"
+                "- सिस्टम स्टेटस, गोल्स और AI एजेंट्स की स्थिति\n"
+                "- कोडिंग, API डिज़ाइन, सुरक्षा या डीबगिंग\n"
+                "- किसी विषय पर सभी AI मॉडल्स के विचार और तुलना"
+            )
+        if is_hing:
+            return (
+                f"Hello! Main **{speaker}** ({role_label}) hoon — NEXUS-01 (Gen {gen}).\n\n"
+                "Aap mujhse English, Hindi ya Hinglish mein kuch bhi freely pooch sakte ho:\n"
+                "- Live system status, active goals aur AI agents ki report\n"
+                "- Coding, architecture, security aur debugging tips\n"
+                "- Kisi bhi topic par sabhi AI models ki soch aur pros/cons"
+            )
+        return (
+            f"Hello! I'm **{speaker}** ({role_label}), running on **NEXUS-01 (Gen {gen})**.\n\n"
+            "Ask me anything freely — in English, Hindi, or Hinglish:\n"
+            "- Live system status, active goals, decisions, and agent insights\n"
+            "- Coding, API design, debugging, and security reviews\n"
+            "- Comparisons, planning, or what every AI model in the council thinks"
+        )
+
+    # 3. Thanks
+    if _is_thanks(prompt):
+        if is_hi:
+            return "आपका स्वागत है! जब भी कोई नया सवाल हो, मैं मदद के लिए तैयार हूँ।"
+        if is_hing:
+            return "Aapka swagat hai! Jab bhi koi aur sawaal ho, seedha pooch lena."
+        return "You're welcome! Let me know whenever you want to explore another question or run a council decision."
+
+    # 4. Identity & capabilities
+    if _is_identity_question(prompt):
+        agents = get_agents(include_inactive=False, db_path=db_path)
+        agent_bullets = "\n".join(
+            f"- **{a['display_name']}** (`{a['agent_id']}`) — {a['role']}"
+            for a in agents[:6]
+        )
+        if is_hi:
+            return (
+                f"मैं **{speaker}** हूँ, NEXUS-01 ऑटोनॉमस AI कम्युनिटी प्लेटफॉर्म का हिस्सा (Gen {gen})।\n\n"
+                f"**सक्रिय AI मॉडल्स ({len(agents)}):**\n{agent_bullets}\n\n"
+                "मैं बिना किसी paid API key के भी स्थानीय रीज़निंग इंजन से तुरंत उत्तर देता हूँ, और आप ऊपर मॉडल सेलेक्टर से किसी भी AI मॉडल या पूरे काउंसिल को चुन सकते हैं।"
+            )
+        if is_hing:
+            return (
+                f"Main **{speaker}** hoon, NEXUS-01 autonomous AI platform ka hissa (Gen {gen}).\n\n"
+                f"**Active AI Models ({len(agents)}):**\n{agent_bullets}\n\n"
+                "Main local reasoning engine se turant jawab deta hoon — aur agar `.env` mein OpenAI/Gemini key enable ho to hybrid LLM mode bhi use kar sakta hoon. Upar model selector se apna favourite model chuno!"
+            )
+        return (
+            f"I'm **{speaker}**, part of the **NEXUS-01** autonomous AI council (Gen {gen}).\n\n"
+            f"**Active AI Models ({len(agents)}):**\n{agent_bullets}\n\n"
+            "I reply autonomously using live database memory (`knowledge`, `discussions`, `messages`, `decisions`, and `evolution`). "
+            "Switch models anytime from the selector above — or pick **NEXUS Council** to see every model's perspective together."
+        )
+
+    # 5. Live system status & goals snapshot
+    if _is_status_question(prompt):
+        killed = is_system_killed(db_path=db_path)
+        goals = get_goals(status="active", limit=5, db_path=db_path)
+        agents = get_agents(include_inactive=False, db_path=db_path)
+        avg_fit = round(sum(a["fitness_score"] for a in agents) / max(1, len(agents)) * 100) if agents else 0
+        latest_principle = meta.get("latest_principle") or "No evolution principle recorded yet — run an evolution cycle anytime."
+        status_word = "LOCKED DOWN (Kill Code active)" if killed else "ACTIVE & HEALTHY"
+        goal_lines = (
+            "\n".join(f"- **P{g['priority']}** {g['title']} ({g['progress']}%)" for g in goals)
+            if goals
+            else "- No active goals queued yet. Add one in **Overview** or run a Full AI Cycle."
+        )
+        if is_hing:
+            return (
+                f"### NEXUS-01 Live Status\n\n"
+                f"- **System:** {status_word}\n"
+                f"- **Generation:** Gen {gen} · **Avg Fitness:** {avg_fit}% across {len(agents)} active agents\n"
+                f"- **Memory:** {counts['knowledge']} knowledge items, {counts['discussions']} discussions, {counts['messages']} room messages, {counts['decisions']} decisions\n\n"
+                f"**Active Goals ({len(goals)}):**\n{goal_lines}\n\n"
+                f"**Latest Principle:** {latest_principle}"
+            )
+        if is_hi:
+            return (
+                f"### NEXUS-01 लाइव स्टेटस\n\n"
+                f"- **सिस्टम:** {status_word}\n"
+                f"- **जनरेशन:** Gen {gen} · **औसत फिटनेस:** {avg_fit}% ({len(agents)} सक्रिय एजेंट्स)\n"
+                f"- **डेटा:** {counts['knowledge']} नॉलेज, {counts['discussions']} चर्चाएँ, {counts['messages']} मैसेज, {counts['decisions']} निर्णय\n\n"
+                f"**सक्रिय गोल्स ({len(goals)}):**\n{goal_lines}\n\n"
+                f"**नवीनतम सिद्धांत:** {latest_principle}"
+            )
+        return (
+            f"### NEXUS-01 Live Status\n\n"
+            f"- **System:** {status_word}\n"
+            f"- **Generation:** Gen {gen} · **Average Fitness:** {avg_fit}% ({len(agents)} active agents)\n"
+            f"- **Stored Memory:** {counts['knowledge']} knowledge entries · {counts['discussions']} discussions · {counts['messages']} messages · {counts['decisions']} decisions\n\n"
+            f"**Active Goals ({len(goals)}):**\n{goal_lines}\n\n"
+            f"**Latest Learned Principle:** {latest_principle}"
+        )
+
+    # Check if this is a follow-up referencing prior context
+    prev_user_msgs = [m for m in history if m.get("role") == "user"]
+    follow_up_note = ""
+    if prev_user_msgs and re.search(r"\b(more|explain|detail|why|example|also|again|and|elaborate|aur batao|kyu|example do)\b", lower):
+        last_topic = prev_user_msgs[-1].get("content", "")[:90]
+        if is_hing:
+            follow_up_note = f"*(Pichhle sawaal \"{last_topic}\" ke context mein)*\n\n"
+        elif is_hi:
+            follow_up_note = f"*(पिछले सवाल \"{last_topic}\" के संदर्भ में)*\n\n"
+        else:
+            follow_up_note = f"*Following up on \"{last_topic}\":*\n\n"
+
+    # Helper to format relevant database records concisely
+    source_section = ""
+    if sources:
+        top_bullets = "\n".join(
+            f"- **`{s['ref']}` — {s['title'][:65]}:** {s['snippet'][:140].strip()}"
+            for s in sources[:3]
+        )
+        if is_hi:
+            source_section = f"\n\n**डेटाबेस से संबंधित जानकारी:**\n{top_bullets}"
+        elif is_hing:
+            source_section = f"\n\n**Database se relevant records:**\n{top_bullets}"
+        else:
+            source_section = f"\n\n**Relevant context from NEXUS-01 memory:**\n{top_bullets}"
+
+    # 6. Coding / technical help
+    if _is_code_question(prompt):
+        if is_hing:
+            return (
+                f"{follow_up_note}**{speaker}** ka practical technical सुझाव:\n\n"
+                f"1. **Goal clear rakhein:** `{prompt[:120]}` ke liye input, output, aur edge cases pehle list karein.\n"
+                "2. **Clean structure:** Logic ko chhote reusable functions mein rakhein aur errors explicitly handle karein (kabhi secret hardcode na karein).\n"
+                "3. **Test & Verify:** Automated unit test (pytest / console check) chala kar verify karein ki har route aur state sahi kaam kar raha hai.\n\n"
+                "```python\n"
+                "# Quick pattern: validate input -> process -> return clear result\n"
+                "def handle_request(payload: dict) -> dict:\n"
+                "    text = str(payload.get('text', '')).strip()\n"
+                "    if not text:\n"
+                "        raise ValueError('Input cannot be empty')\n"
+                "    return {'ok': True, 'length': len(text)}\n"
+                "```"
+                f"{source_section}\n\n"
+                "Agar aap apna exact code snippet ya error paste kar doge, to main step-by-step aur specific breakdown de sakta hoon."
+            )
+        if is_hi:
+            return (
+                f"{follow_up_note}**{speaker}** का तकनीकी मार्गदर्शन:\n\n"
+                f"1. **इनपुट और आउटपुट तय करें:** `{prompt[:120]}` के लिए सभी सीमाएँ और संभावित त्रुटियाँ पहले पहचानें।\n"
+                "2. **मॉड्यूलर कोड लिखें:** हर जिम्मेदारी को छोटे फ़ंक्शन में बाँटें और पासवर्ड/टोकन केवल `.env` में रखें।\n"
+                "3. **जाँच करें:** बदलाव के बाद `pytest` और सिंटैक्स चेक चलाएँ।\n\n"
+                "अपना कोड या एरर संदेश यहाँ पेस्ट करें ताकि मैं और सटीक सुधार बता सकूँ।"
+                f"{source_section}"
+            )
+        return (
+            f"{follow_up_note}Here's a structured technical approach from **{speaker}** for `{prompt[:120]}`:\n\n"
+            "1. **Define the contract first:** Clarify inputs, return shape, and failure states before writing implementation code.\n"
+            "2. **Keep boundaries safe:** Validate external input, avoid hardcoded secrets (use `.env`), and escape rendered output against XSS.\n"
+            "3. **Implement in small pieces:** Break logic into cohesive, testable functions with clear docstrings and comments.\n"
+            "4. **Verify end-to-end:** Run unit tests and check edge cases (empty inputs, auth failures, offline states).\n\n"
+            "```python\n"
+            "def validate_and_process(raw: str) -> dict:\n"
+            "    cleaned = (raw or '').strip()\n"
+            "    if not cleaned:\n"
+            "        raise ValueError('Input cannot be blank')\n"
+            "    return {'ok': True, 'preview': cleaned[:80]}\n"
+            "```"
+            f"{source_section}\n\n"
+            "Paste a specific snippet, API route, or error message if you'd like a targeted walkthrough."
+        )
+
+    # 7. Comparisons / decisions
+    if _is_comparison_question(prompt):
+        if is_hing:
+            return (
+                f"{follow_up_note}**{speaker}** ka balanced comparison:\n\n"
+                "- **Speed & Control:** Simple aur local option zyada fast, private, aur offline-ready hota hai.\n"
+                "- **Depth & Flexibility:** External / advanced model complex reasoning mein stronger hota hai, lekin API key aur network lagta hai.\n"
+                "- **Safety & Cost:** Hamesha lowest-risk approach se shuru karein, metrics dekhein, aur phir scale karein.\n\n"
+                "**Recommendation:** Pehle chhote prototype par test karein, result measure karein, aur chahein to **AI Decisions** tab mein poori council se weighted vote karwayein."
+                f"{source_section}"
+            )
+        return (
+            f"{follow_up_note}Here is **{speaker}**'s balanced comparison for your question:\n\n"
+            "- **Option A (Simpler / Local):** Faster response, full privacy, zero external cost, predictable behavior.\n"
+            "- **Option B (Advanced / External):** Deeper open-ended synthesis and broader knowledge, at the cost of latency, network dependency, and API keys.\n"
+            "- **Decision Heuristic:** Pick the simplest option that meets your quality bar, measure real outcomes, and keep a fallback ready.\n\n"
+            "If you'd like formal voting across all agents, open **AI Decisions** or ask me to break down specific criteria."
+            f"{source_section}"
+        )
+
+    # 8. Open-ended / knowledge-grounded conversational answer
+    focus_tokens = _tokenize(prompt)[:5]
+    topic_label = ", ".join(focus_tokens) if focus_tokens else prompt[:60]
+
+    # Pick a distinct perspective intro matching the active model
+    if model_id == "CLAUDE-01":
+        angle_en = "Looking through a **safety, reliability, and clarity** lens"
+        angle_hing = "**Safety aur clarity** ke nazariye se"
+        angle_hi = "**सुरक्षा और स्पष्टता** के नज़रिये से"
+    elif model_id == "GEMINI-01":
+        angle_en = "Connecting **patterns across your stored data and context**"
+        angle_hing = "**Stored data aur patterns** ko jodkar"
+        angle_hi = "**उपलब्ध डेटा और पैटर्न** को जोड़कर"
+    elif model_id == "CHATGPT-01":
+        angle_en = "From a **practical execution and strategy** angle"
+        angle_hing = "**Practical strategy aur execution** ke angle se"
+        angle_hi = "**व्यावहारिक रणनीति** के दृष्टिकोण से"
+    elif model_id == "NEXUS-CORE":
+        angle_en = f"Balancing **Gen {gen} council consensus and long-term adaptation**"
+        angle_hing = f"**Gen {gen} consensus aur balance** ke hisaab se"
+        angle_hi = f"**Gen {gen} संतुलित सहमति** के आधार पर"
+    else:
+        angle_en = f"Synthesizing perspectives across **{len(agent_thoughts)} active AI models (Gen {gen})**"
+        angle_hing = f"**{len(agent_thoughts)} active AI models (Gen {gen})** ki soch ko milakar"
+        angle_hi = f"**{len(agent_thoughts)} सक्रिय AI मॉडल्स (Gen {gen})** के दृष्टिकोण मिलाकर"
+
+    if is_hi:
+        answer = (
+            f"{follow_up_note}{angle_hi}, **`{prompt[:120]}`** पर मेरा विश्लेषण:\n\n"
+            f"- **मुख्य बिंदु:** यह विषय **{topic_label}** से जुड़ा है। इसे छोटे, मापने योग्य चरणों में आगे बढ़ाना सबसे अच्छा रहेगा।\n"
+            f"- **सुझाव:** पहले उपलब्ध तथ्यों की पुष्टि करें, संभावित जोखिम जाँचें, और फिर अंतिम निर्णय लें।\n"
+            f"- **अगला कदम:** यदि आप चाहें तो नीचे *Council thoughts* देखें या इस विषय पर नया **Discussion / Decision** शुरू करें।"
+            f"{source_section}"
+        )
+    elif is_hing:
+        answer = (
+            f"{follow_up_note}{angle_hing}, **`{prompt[:120]}`** par seedha jawab:\n\n"
+            f"- **Core idea:** Ye sawaal mainly **{topic_label}** ke around hai. Isko step-by-step solve karna sabse effective rahega.\n"
+            f"- **Practical tip:** Pehle clear goal set karo, phir chhote test se verify karke improve karo.\n"
+            f"- **Next step:** Agar poori team ki alag-alag rai dekhni ho to neeche *Council thoughts* kholo ya mujhse detail mein follow-up poocho!"
+            f"{source_section}"
+        )
+    else:
+        if sources:
+            top = sources[0]
+            lead = f"The strongest relevant match in your system memory is **`{top['ref']}` ({top['title'][:65]})**: {top['snippet'][:180].strip()}."
+        else:
+            lead = f"This question focuses on **{topic_label}**. While there aren't direct database entries matching it yet, I can help you think through it clearly."
+
+        answer = (
+            f"{follow_up_note}{angle_en}:\n\n"
+            f"{lead}\n\n"
+            "**Suggested way forward:**\n"
+            "- Break the question into one concrete objective and verify assumptions first.\n"
+            "- Keep security, simplicity, and reversibility in mind before making major changes.\n"
+            "- Save any confirmed takeaway into **Knowledge Base** so future council debates and answers get smarter."
+            f"{source_section}\n\n"
+            "Want me to go deeper, draft code, compare alternatives, or switch to a specific AI model?"
+        )
+
+    return answer
+
+
+async def generate_chat_reply(
+    prompt: str,
+    model_id: str = "COUNCIL",
+    history: Optional[List[Dict[str, Any]]] = None,
+    use_memory: bool = True,
+    asked_by: str = "OPERATOR",
+    db_path=None,
+) -> Dict[str, Any]:
+    """Generate an autonomous ChatGPT-style conversational reply.
+
+    - Supports `model_id='COUNCIL'` (all active models) or a specific agent ID.
+    - Uses multi-turn history for natural follow-up conversations.
+    - Grounded in live SQLite memory when `use_memory=True`.
+    - Automatically upgrades to OpenAI / Gemini when `NEXUS_ENABLE_EXTERNAL_LLM=true`
+      and an API key is configured; otherwise uses the deterministic local engine.
+    - Strictly refuses to run while the Emergency Kill Switch is active.
+    """
+    if is_system_killed(db_path=db_path):
+        raise RuntimeError("System is in Emergency Lockdown (Kill Code active).")
+
+    clean_prompt = (prompt or "").strip()
+    if not clean_prompt:
+        raise ValueError("Message cannot be blank.")
+    if len(clean_prompt) > 4000:
+        raise ValueError("Message cannot exceed 4000 characters.")
+
+    requested_model = (model_id or "COUNCIL").strip().upper()
+    agents = get_agents(include_inactive=False, db_path=db_path)
+    selected_agent = next((a for a in agents if a["agent_id"].upper() == requested_model), None)
+    if requested_model != "COUNCIL" and selected_agent is None:
+        # Gracefully fall back to COUNCIL if an unknown model was requested
+        requested_model = "COUNCIL"
+
+    lang = _detect_language(clean_prompt)
+    history_list = list(history or [])[-8:]
+
+    # Avoid matching the exact Live Room message the user just sent as its own evidence
+    if use_memory:
+        sources, meta = retrieve_relevant_context(clean_prompt, max_sources=6, db_path=db_path)
+        sources = [
+            s for s in sources
+            if not (s.get("type") == "message" and s.get("snippet", "").strip() == clean_prompt[:200].strip())
+        ]
+    else:
+        meta = {
+            "counts": get_all_counts(db_path=db_path),
+            "total_candidates": 0,
+            "matched_count": 0,
+            "latest_principle": None,
+            "latest_generation": int(get_system_setting("generation", "1", db_path=db_path)),
+        }
+        sources = []
+
+    # Generate individual AI model thoughts when speaking as the full council
+    agent_thoughts: List[Dict[str, Any]] = []
+    if requested_model == "COUNCIL" and agents:
+        is_hi = lang == "hi"
+        is_hing = lang == "hinglish"
+        top_src = sources[0] if sources else None
+        src_hint = f"{top_src['ref']} ({top_src['title'][:50]})" if top_src else "general reasoning"
+        for ag in agents:
+            traits = ag.get("traits") or {}
+            caution = float(traits.get("caution", 0.65))
+            analytical = float(traits.get("analytical", 0.80))
+            seed = _seed_float(f"chat:{ag['agent_id']}:{clean_prompt}:{meta['latest_generation']}")
+            conf = round(max(0.45, min(0.96, 0.54 + analytical * 0.22 + (seed - 0.5) * 0.14)), 2)
+
+            if ag["agent_id"] == "CLAUDE-01" or caution >= 0.85:
+                stance = "cautious"
+                if is_hi:
+                    t_text = f"सुरक्षा, गोपनीयता और स्पष्टता के लिहाज़ से {src_hint} को ध्यान में रखकर कदम उठाना सही रहेगा।"
+                elif is_hing:
+                    t_text = f"Safety aur clarity ke hisaab se {src_hint} verify karke step-by-step aage badhein."
+                else:
+                    t_text = f"Check edge cases, security boundaries, and source quality ({src_hint}) before acting."
+            elif ag["agent_id"] == "GEMINI-01":
+                stance = "analytical"
+                if is_hi:
+                    t_text = f"उपलब्ध डेटा पैटर्न और {src_hint} के आधार पर मुख्य निष्कर्ष सीधे प्रश्न से जुड़ा है।"
+                elif is_hing:
+                    t_text = f"Database patterns aur {src_hint} ko dekhkar structured answer banana sabse useful hai."
+                else:
+                    t_text = f"Connecting patterns across memory ({src_hint}) gives the most grounded synthesis."
+            elif ag["agent_id"] == "CHATGPT-01":
+                stance = "supportive"
+                if is_hi:
+                    t_text = "इसे व्यावहारिक और आसान चरणों में बाँटकर तुरंत आज़माया जा सकता है।"
+                elif is_hing:
+                    t_text = "Isko clear action steps mein tod kar turant test aur improve kar sakte hain."
+                else:
+                    t_text = "Turn the idea into a clear, actionable step list and iterate based on real feedback."
+            else:
+                stance = "balanced"
+                if is_hi:
+                    t_text = f"Gen {meta['latest_generation']} के अनुभव से संतुलित और व्यावहारिक रास्ता सबसे स्थिर है।"
+                elif is_hing:
+                    t_text = f"Gen {meta['latest_generation']} experience ke mutabik balanced approach sabse reliable hai."
+                else:
+                    t_text = f"Balanced consensus at Gen {meta['latest_generation']} keeps both speed and safety aligned."
+
+            agent_thoughts.append({
+                "agent_id": ag["agent_id"],
+                "display_name": ag["display_name"],
+                "role": ag["role"],
+                "stance": stance,
+                "confidence": conf,
+                "thought": t_text,
+            })
+
+    # Optional external LLM upgrade when explicitly enabled in server environment
+    provider_mode = "local-engine"
+    reply_text: Optional[str] = None
+    ext_provider = (
+        detect_available_external_provider()
+        if os.getenv("NEXUS_ENABLE_EXTERNAL_LLM", "false").lower() == "true"
+        else None
+    )
+    if ext_provider:
+        persona = (
+            "You are the NEXUS-01 Autonomous AI Council synthesizing perspectives across multiple AI models."
+            if requested_model == "COUNCIL"
+            else f"You are {selected_agent['display_name']} ({selected_agent['role']}). {selected_agent.get('persona', '')}"
+        )
+        lang_hint = "Reply in Hindi (Devanagari)." if lang == "hi" else ("Reply in Hinglish." if lang == "hinglish" else "Reply clearly in English.")
+        hist_text = "\n".join(
+            f"{m.get('role', 'user').upper()}: {str(m.get('content', ''))[:300]}"
+            for m in history_list[-6:]
+        )
+        src_text = "\n".join(f"- {s['ref']}: {s['title']} — {s['snippet']}" for s in sources[:4])
+        system_prompt = f"{persona} {lang_hint} Use clean Markdown. Be concise, helpful, and direct."
+        user_prompt = (
+            (f"Recent conversation:\n{hist_text}\n\n" if hist_text else "")
+            + (f"Stored NEXUS-01 context:\n{src_text}\n\n" if src_text else "")
+            + f"User question ({asked_by}): {clean_prompt}"
+        )
+        llm_res = await _call_external_llm(system_prompt=system_prompt, user_prompt=user_prompt)
+        if llm_res:
+            provider_mode, reply_text = llm_res
+
+    if not reply_text:
+        reply_text = _build_local_chat_reply(
+            prompt=clean_prompt,
+            model_id=requested_model,
+            selected_agent=selected_agent,
+            sources=sources,
+            meta=meta,
+            agent_thoughts=agent_thoughts,
+            history=history_list,
+            lang=lang,
+            db_path=db_path,
+        )
+
+    responder_id = "NEXUS-COUNCIL" if requested_model == "COUNCIL" else requested_model
+    responder_name = "NEXUS Council" if requested_model == "COUNCIL" else (selected_agent["display_name"] if selected_agent else requested_model)
+
+    return {
+        "agent_id": responder_id,
+        "display_name": responder_name,
+        "model_id": requested_model,
+        "content": reply_text,
+        "language": lang,
+        "provider_mode": provider_mode,
+        "generation": meta["latest_generation"],
+        "sources": sources,
+        "agent_thoughts": agent_thoughts,
+    }
+
+
+async def auto_reply_to_room_message(
+    user_text: str,
+    sender_id: str,
+    broadcast_fn: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    db_path=None,
+) -> Optional[Dict[str, Any]]:
+    """Automatically generate and persist an AI reply inside the Live Room.
+
+    Respects the Emergency Kill Switch and detects optional @mentions such as
+    @chatgpt, @gemini, @claude, or @nexus to pick which model replies.
+    """
+    if is_system_killed(db_path=db_path):
+        return None
+    lower = (user_text or "").lower()
+    if "@claude" in lower:
+        target = "CLAUDE-01"
+    elif "@gemini" in lower:
+        target = "GEMINI-01"
+    elif "@chatgpt" in lower:
+        target = "CHATGPT-01"
+    elif "@core" in lower:
+        target = "NEXUS-CORE"
+    else:
+        target = "COUNCIL"
+
+    reply = await generate_chat_reply(
+        prompt=user_text,
+        model_id=target,
+        history=[],
+        use_memory=True,
+        asked_by=sender_id,
+        db_path=db_path,
+    )
+    # Strip heavy markdown noise slightly for compact Live Room bubble display
+    compact_text = reply["content"][:1800]
+    msg_id = save_message(agent_id=reply["agent_id"], content=compact_text, db_path=db_path)
+    outgoing = {
+        "type": "agent_message",
+        "id": msg_id,
+        "agent_id": reply["agent_id"],
+        "text": compact_text,
+        "auto_reply": True,
+    }
+    if broadcast_fn:
+        await broadcast_fn(outgoing)
+    return outgoing
+

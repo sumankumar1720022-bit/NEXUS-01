@@ -1,7 +1,7 @@
 /* NEXUS-01 Service Worker — Offline app-shell caching with network-first API handling */
 "use strict";
 
-const CACHE_NAME = "nexus-01-shell-v2";
+const CACHE_NAME = "nexus-01-shell-v3";
 const SHELL_ASSETS = [
   "/ui",
   "/static/styles.css",
@@ -36,6 +36,7 @@ self.addEventListener("fetch", (event) => {
   const isApi =
     url.pathname.startsWith("/system/") ||
     url.pathname.startsWith("/auth/") ||
+    url.pathname.startsWith("/chat") ||
     url.pathname.startsWith("/messages") ||
     url.pathname.startsWith("/knowledge") ||
     url.pathname.startsWith("/discussions") ||

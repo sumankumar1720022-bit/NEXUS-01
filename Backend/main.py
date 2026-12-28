@@ -65,18 +65,23 @@ from pydantic import BaseModel, Field
 
 from Backend.autonomy import (
     ask_council,
+    auto_reply_to_room_message,
     detect_available_external_provider,
     evolve_system,
+    generate_chat_reply,
     run_decision_cycle,
     run_full_ai_cycle,
     run_self_heal_check,
 )
 from Backend.database import (
     PROJECT_ROOT,
+    add_chat_message,
     add_discussion_reply,
     create_agent_token_record,
+    create_chat_session,
     create_discussion,
     create_goal,
+    delete_chat_session,
     delete_discussion,
     delete_goal,
     delete_knowledge,
@@ -85,6 +90,9 @@ from Backend.database import (
     get_all_counts,
     get_ask_history,
     get_audit_logs,
+    get_chat_messages,
+    get_chat_session_by_id,
+    get_chat_sessions,
     get_decision_by_id,
     get_decisions,
     get_discussion_by_id,
@@ -112,6 +120,7 @@ from Backend.database import (
     search_knowledge,
     set_agent_status,
     set_system_settings,
+    update_chat_session,
     update_discussion_status,
     update_goal,
     update_knowledge,
@@ -406,6 +415,19 @@ class DiscussionReplyCreate(BaseModel):
 
 class MessageCreate(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+    auto_reply: bool = Field(default=False)
+
+
+class ChatSessionCreateRequest(BaseModel):
+    title: str = Field(default="New chat", min_length=1, max_length=160)
+    model_id: str = Field(default="COUNCIL", min_length=2, max_length=60)
+
+
+class ChatSendRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    session_id: Optional[int] = Field(default=None, ge=1)
+    model_id: str = Field(default="COUNCIL", min_length=2, max_length=60)
+    use_memory: bool = Field(default=True)
 
 
 class KillSwitchRequest(BaseModel):
@@ -905,7 +927,22 @@ async def post_message_api(
         "text": text,
     }
     await broadcast_event(outgoing)
-    return {"message": "Message sent.", "data": outgoing}
+
+    ai_reply = None
+    if payload.auto_reply and not is_system_killed():
+        try:
+            ai_reply = await auto_reply_to_room_message(
+                user_text=text,
+                sender_id=agent_id,
+                broadcast_fn=broadcast_event,
+            )
+        except Exception:
+            logger.exception("Live Room auto-reply failed gracefully")
+
+    resp = {"message": "Message sent.", "data": outgoing}
+    if ai_reply is not None:
+        resp["auto_reply"] = ai_reply
+    return resp
 
 
 # ---------------- KNOWLEDGE API ----------------
@@ -1341,6 +1378,165 @@ async def list_ask_history_api(
 ):
     items = get_ask_history(limit=limit)
     return {"requested_by": agent_id, "count": len(items), "history": items}
+
+
+# ---------------- AI CHAT (CHATGPT-STYLE MULTI-TURN INTERFACE) ----------------
+
+
+@app.get("/chat/sessions")
+async def list_chat_sessions_api(
+    limit: int = Query(default=40, ge=1, le=100),
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """List saved chat sessions (admin sees all sessions; agents see their own)."""
+    owner_filter = None if identity.get("is_admin") else identity["agent_id"]
+    sessions = get_chat_sessions(owner_id=owner_filter, limit=limit)
+    return {"requested_by": identity["agent_id"], "count": len(sessions), "sessions": sessions}
+
+
+@app.post("/chat/sessions", status_code=201)
+async def create_chat_session_api(
+    payload: ChatSessionCreateRequest = ChatSessionCreateRequest(),
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """Create a new empty conversation session for the authenticated user."""
+    _ensure_system_active()
+    _check_write_rate_limit(identity["agent_id"])
+    try:
+        session = create_chat_session(
+            owner_id=identity["agent_id"],
+            title=payload.title.strip() or "New chat",
+            model_id=payload.model_id.strip().upper() or "COUNCIL",
+        )
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    return {"session": session}
+
+
+@app.get("/chat/sessions/{session_id}")
+async def read_chat_session_api(
+    session_id: int,
+    limit: int = Query(default=100, ge=1, le=200),
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """Fetch a conversation session and its ordered message history."""
+    if session_id < 1:
+        raise HTTPException(422, "Session ID must be positive.")
+    session = get_chat_session_by_id(session_id)
+    if session is None:
+        raise HTTPException(404, "Chat session not found.")
+    if not identity.get("is_admin") and session["owner_id"] != identity["agent_id"]:
+        raise HTTPException(403, "You can only access your own chat sessions.")
+    messages = get_chat_messages(session_id=session_id, limit=limit)
+    return {"session": session, "messages": messages}
+
+
+@app.delete("/chat/sessions/{session_id}")
+async def delete_chat_session_api(
+    session_id: int,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """Delete a conversation session and cascade-delete all of its messages."""
+    _ensure_system_active()
+    if session_id < 1:
+        raise HTTPException(422, "Session ID must be positive.")
+    session = get_chat_session_by_id(session_id)
+    if session is None:
+        raise HTTPException(404, "Chat session not found.")
+    if not identity.get("is_admin") and session["owner_id"] != identity["agent_id"]:
+        raise HTTPException(403, "You can only delete your own chat sessions.")
+    delete_chat_session(session_id)
+    return {"message": "Chat session deleted.", "session_id": session_id}
+
+
+@app.post("/chat")
+async def send_chat_message_api(
+    payload: ChatSendRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
+):
+    """Send a free-form question to NEXUS Council or a selected AI model and receive an autonomous reply."""
+    _ensure_system_active()
+    agent_id = identity["agent_id"]
+    _check_write_rate_limit(agent_id)
+
+    clean_msg = payload.message.strip()
+    if not clean_msg:
+        raise HTTPException(422, "Message cannot be blank.")
+
+    model_id = (payload.model_id or "COUNCIL").strip().upper()
+
+    # Reuse existing session (with ownership check) or auto-create a fresh one
+    if payload.session_id is not None:
+        session = get_chat_session_by_id(payload.session_id)
+        if session is None:
+            raise HTTPException(404, "Chat session not found.")
+        if not identity.get("is_admin") and session["owner_id"] != agent_id:
+            raise HTTPException(403, "You can only post to your own chat sessions.")
+        session_id = session["id"]
+        is_first_turn = int(session.get("message_count") or 0) == 0
+    else:
+        short_title = clean_msg.replace("\n", " ")[:60].strip() or "New chat"
+        session = create_chat_session(owner_id=agent_id, title=short_title, model_id=model_id)
+        session_id = session["id"]
+        is_first_turn = True
+
+    # Load prior messages before appending the new prompt for multi-turn context
+    prior_history = get_chat_messages(session_id=session_id, limit=12)
+
+    try:
+        user_record = add_chat_message(
+            session_id=session_id,
+            role="user",
+            agent_id=agent_id,
+            content=clean_msg,
+            meta={"model_id": model_id, "use_memory": payload.use_memory},
+        )
+
+        reply = await generate_chat_reply(
+            prompt=clean_msg,
+            model_id=model_id,
+            history=prior_history,
+            use_memory=payload.use_memory,
+            asked_by=agent_id,
+        )
+
+        assistant_meta = {
+            "display_name": reply["display_name"],
+            "model_id": reply["model_id"],
+            "language": reply["language"],
+            "provider_mode": reply["provider_mode"],
+            "generation": reply["generation"],
+            "sources": reply["sources"],
+            "agent_thoughts": reply["agent_thoughts"],
+        }
+        assistant_record = add_chat_message(
+            session_id=session_id,
+            role="assistant",
+            agent_id=reply["agent_id"],
+            content=reply["content"],
+            meta=assistant_meta,
+        )
+
+        # Auto-title empty sessions using the first question
+        if is_first_turn:
+            new_title = clean_msg.replace("\n", " ")[:60].strip() or "New chat"
+            updated_session = update_chat_session(session_id, title=new_title, model_id=reply["model_id"])
+        else:
+            updated_session = update_chat_session(session_id, model_id=reply["model_id"])
+
+    except RuntimeError as err:
+        raise HTTPException(503, str(err))
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    except (sqlite3.Error, OSError):
+        raise HTTPException(500, "Could not process chat message.")
+
+    return {
+        "session": updated_session or session,
+        "user_message": user_record,
+        "assistant_message": assistant_record,
+        "reply": reply,
+    }
 
 
 # ---------------- AUTONOMOUS DECISIONS & SELF-EVOLUTION ----------------
@@ -1931,6 +2127,17 @@ async def agent_room(websocket: WebSocket):
                 "text": message,
             }
             await broadcast_event(outgoing)
+
+            # Optional autonomous AI reply when requested by the client (e.g. Live Room toggle)
+            if payload.get("auto_reply") is True and not is_system_killed():
+                try:
+                    await auto_reply_to_room_message(
+                        user_text=message,
+                        sender_id=authenticated_id,
+                        broadcast_fn=broadcast_event,
+                    )
+                except Exception:
+                    logger.exception("WebSocket auto-reply failed gracefully")
 
     except WebSocketDisconnect:
         pass

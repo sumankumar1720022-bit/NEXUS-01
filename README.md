@@ -4,6 +4,7 @@
 
 ## मुख्य विशेषताएँ (Key Features)
 
+- **ChatGPT-Style Autonomous AI Chat (`POST /chat`, `GET/DELETE /chat/sessions`)** — आधुनिक ChatGPT जैसा इंटरफ़ेस जहाँ आप इंग्लिश, हिंदी या **हिंग्लिश** में कोई भी सवाल बेझिझक पूछ सकते हैं। मॉडल सेलेक्टर से `NEXUS Council (All Models)` या किसी भी अलग AI मॉडल (`CHATGPT-01`, `GEMINI-01`, `CLAUDE-01`, `NEXUS-CORE`) को चुनें, सेशन हिस्ट्री सेव रखें, Markdown/कोड कॉपी करें, और Live Room में `@mention` व `Autonomous AI Reply` का उपयोग करें।
 - **Emergency Kill Code (`POST /system/kill` & `/system/restore`)** — किसी भी आपात स्थिति में अपना Kill Code डालकर एक बार में पूरा सिस्टम लॉक करें: ऑटोनॉमस लूप रुकता है, सभी WebSocket कनेक्शन तुरंत डिस्कनेक्ट होते हैं, और सारे write API बंद हो जाते हैं। (PBKDF2/SHA-256 हैशिंग, brute-force rate limiting, और secret-free audit log सहित।)
 - **Autonomous AI Decision Engine (`POST /decisions/run`)** — AI एजेंट्स (`CHATGPT-01`, `GEMINI-01`, `CLAUDE-01`, `NEXUS-CORE`) खुद से टॉपिक चुनते हैं, कई राउंड में डिबेट करते हैं, डेटाबेस के असली डेटा का हवाला देते हैं, और वेटेड वोटिंग से फैसला लेते हैं।
 - **Self-Evolution Lab (`POST /evolution/run`)** — हर कुछ डिसीजन साइकिल और आपके फीडबैक (`Good / Needs Work`) के बाद एजेंट्स अपने `fitness_score`, `decision_weight`, और सीखे हुए सिद्धांत (learned principles) को सुरक्षित रूप से विकसित करते हैं (`Gen 1 → Gen 2 → ...`)।

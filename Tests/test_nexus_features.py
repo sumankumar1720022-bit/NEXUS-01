@@ -602,3 +602,97 @@ def test_github_admin_token_verification_and_ws_access(client, monkeypatch):
     local_bad = client.get("/auth/me", headers={"Authorization": "Bearer nx_not_valid_local"})
     assert local_bad.status_code == 401
     assert len(calls) == calls_before
+
+
+def test_chatgpt_style_chat_sessions_and_autonomous_replies(client):
+    # Unauthenticated requests rejected
+    assert client.post("/chat", json={"message": "Hello"}).status_code == 401
+    assert client.get("/chat/sessions").status_code == 401
+
+    # Greeting + auto-session creation in Council mode
+    r1 = client.post(
+        "/chat",
+        headers=admin_headers(),
+        json={"message": "Hello!", "model_id": "COUNCIL", "use_memory": True},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    sid = d1["session"]["id"]
+    assert d1["user_message"]["role"] == "user"
+    assert d1["assistant_message"]["role"] == "assistant"
+    assert d1["reply"]["agent_id"] == "NEXUS-COUNCIL"
+    assert len(d1["reply"]["agent_thoughts"]) >= 4
+
+    # Safe arithmetic calculation inside the same session
+    r2 = client.post(
+        "/chat",
+        headers=admin_headers(),
+        json={"message": "What is 25 * 4 + 10?", "session_id": sid, "model_id": "GEMINI-01"},
+    )
+    assert r2.status_code == 200
+    assert "110" in r2.json()["reply"]["content"]
+    assert r2.json()["reply"]["agent_id"] == "GEMINI-01"
+
+    # Hinglish status query
+    r3 = client.post(
+        "/chat",
+        headers=admin_headers(),
+        json={"message": "Aaj ka system status aur goals kya hain?", "session_id": sid, "model_id": "CLAUDE-01"},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["reply"]["language"] == "hinglish"
+    assert "NEXUS-01" in r3.json()["reply"]["content"]
+
+    # Session history contains all 6 persisted messages (3 user + 3 assistant)
+    hist = client.get(f"/chat/sessions/{sid}", headers=admin_headers())
+    assert hist.status_code == 200
+    assert len(hist.json()["messages"]) == 6
+
+    # Non-admin agent cannot read or delete another owner's chat session
+    assert client.get(f"/chat/sessions/{sid}", headers=agent_headers()).status_code == 403
+    assert client.delete(f"/chat/sessions/{sid}", headers=agent_headers()).status_code == 403
+
+    # Kill Code blocks /chat writes with 503
+    assert client.post("/system/kill", json={"kill_code": "EMERGENCY-CODE-99"}).status_code == 200
+    assert client.post("/chat", headers=admin_headers(), json={"message": "Blocked?"}).status_code == 503
+    assert client.post("/system/restore", json={"kill_code": "EMERGENCY-CODE-99"}).status_code == 200
+
+    # Owner/admin can delete session (cascade deletes messages)
+    assert client.delete(f"/chat/sessions/{sid}", headers=admin_headers()).status_code == 200
+    assert client.get(f"/chat/sessions/{sid}", headers=admin_headers()).status_code == 404
+
+
+def test_live_room_optional_auto_reply_http_and_ws(client):
+    # HTTP POST /messages with auto_reply=true produces an autonomous AI reply
+    resp = client.post(
+        "/messages",
+        headers=admin_headers(),
+        json={"text": "@claude Is security active?", "auto_reply": True},
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["auto_reply"]["agent_id"] == "CLAUDE-01"
+    assert data["auto_reply"]["auto_reply"] is True
+
+    # WebSocket with auto_reply=true broadcasts user message + AI reply
+    with client.websocket_connect("/ws/agents") as ws:
+        ws.send_json({"type": "auth", "agent_id": "CHATGPT-01", "token": "agent-secret-1"})
+        assert ws.receive_json()["type"] == "system"
+
+        ws.send_json({"type": "message", "text": "2 + 2?", "auto_reply": True})
+        user_evt = ws.receive_json()
+        assert user_evt["agent_id"] == "CHATGPT-01"
+        ai_evt = ws.receive_json()
+        assert ai_evt["auto_reply"] is True
+        assert "4" in ai_evt["text"]
+
+
+def test_chat_math_helper_blocks_unsafe_expressions():
+    from Backend.autonomy import _try_safe_math
+
+    assert "42" in (_try_safe_math("6 * 7") or "")
+    assert "1,024" in (_try_safe_math("2^10") or "")
+    assert _try_safe_math("1 / 0") is None
+    assert _try_safe_math("__import__('os').system('ls')") is None
+    assert _try_safe_math("9999999**999") is None
+

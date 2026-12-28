@@ -1,23 +1,37 @@
-/* NEXUS-01 Web Application Client (CSP-safe, XSS-escaped, no inline handlers) */
+/* ==========================================================================
+   NEXUS-01 Web Application Client
+   - CSP-safe, XSS-escaped, zero inline event handlers
+   - ChatGPT-style multi-turn AI Chat with model selector & council thoughts
+   - Live WebSocket room with optional autonomous AI auto-reply
+   - Full support for Overview, Ask Council, Decisions, Evolution, Knowledge,
+     Discussions, Agents & Tokens, Self-Healing, and Emergency Kill Code
+   ========================================================================== */
 
 (() => {
   "use strict";
 
+  // Application state stored in memory (only the auth token is persisted per tab)
   const state = {
     token: sessionStorage.getItem("nexus_token") || "",
     identity: null,
     status: null,
     agents: [],
     ws: null,
-    activeView: "overview",
+    activeView: "chat",
     activeDiscussionId: null,
+    activeChatSessionId: null,
+    chatSessions: [],
+    chatMessages: [],
+    chatBusy: false,
     chatSeenIds: new Set(),
   };
 
+  // Display titles shown in the topbar when outside the AI Chat view
   const VIEW_TITLES = {
-    overview: "Overview",
-    ask: "Ask Council — लोग क्या सोच रहे हैं?",
+    chat: "AI Chat",
     room: "Live Room & Messaging",
+    overview: "System Overview",
+    ask: "Ask Council — लोग क्या सोच रहे हैं?",
     decisions: "Autonomous AI Decisions",
     evolution: "Self-Evolution Lab",
     knowledge: "Shared Knowledge Base",
@@ -27,6 +41,7 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // Strict HTML escaping used everywhere before injecting user or DB content
   function escapeHtml(value) {
     return String(value ?? "")
       .replaceAll("&", "&amp;")
@@ -56,6 +71,29 @@
     setTimeout(() => el.remove(), 4200);
   }
 
+  // Copy text to clipboard safely with toast feedback
+  async function copyText(text, label = "Copied to clipboard") {
+    try {
+      await navigator.clipboard.writeText(String(text ?? ""));
+      toast(label, "success");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = String(text ?? "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        toast(label, "success");
+      } catch {
+        toast("Could not copy text.", "error");
+      }
+      ta.remove();
+    }
+  }
+
+  // Authenticated JSON fetch wrapper with structured error handling
   async function api(path, options = {}) {
     const { skipAuth = false, ...fetchOptions } = options;
     const headers = Object.assign({ "Content-Type": "application/json" }, fetchOptions.headers || {});
@@ -78,6 +116,111 @@
     return data;
   }
 
+  // Safe inline Markdown formatting (runs only on already HTML-escaped text)
+  function formatInlineMd(escapedLine) {
+    return escapedLine
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  }
+
+  // XSS-safe Markdown renderer supporting fenced code blocks, headings, lists, and paragraphs
+  function renderSafeMarkdown(rawText) {
+    const source = String(rawText ?? "");
+    const parts = source.split(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g);
+    let html = "";
+
+    for (let i = 0; i < parts.length; i += 3) {
+      const proseChunk = parts[i] || "";
+      const lines = proseChunk.split("\n");
+      let inUl = false;
+      let inOl = false;
+
+      const closeLists = () => {
+        if (inUl) {
+          html += "</ul>";
+          inUl = false;
+        }
+        if (inOl) {
+          html += "</ol>";
+          inOl = false;
+        }
+      };
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) {
+          closeLists();
+          continue;
+        }
+        const escaped = escapeHtml(line);
+        if (escaped.startsWith("### ")) {
+          closeLists();
+          html += `<h3>${formatInlineMd(escaped.slice(4))}</h3>`;
+        } else if (escaped.startsWith("## ")) {
+          closeLists();
+          html += `<h3>${formatInlineMd(escaped.slice(3))}</h3>`;
+        } else if (/^[-*]\s+/.test(escaped)) {
+          if (inOl) {
+            html += "</ol>";
+            inOl = false;
+          }
+          if (!inUl) {
+            html += "<ul>";
+            inUl = true;
+          }
+          html += `<li>${formatInlineMd(escaped.replace(/^[-*]\s+/, ""))}</li>`;
+        } else if (/^\d+\.\s+/.test(escaped)) {
+          if (inUl) {
+            html += "</ul>";
+            inUl = false;
+          }
+          if (!inOl) {
+            html += "<ol>";
+            inOl = true;
+          }
+          html += `<li>${formatInlineMd(escaped.replace(/^\d+\.\s+/, ""))}</li>`;
+        } else {
+          closeLists();
+          html += `<p>${formatInlineMd(escaped)}</p>`;
+        }
+      }
+      closeLists();
+
+      // Render fenced code block when present
+      if (i + 2 < parts.length) {
+        const lang = escapeHtml(parts[i + 1] || "text");
+        const code = escapeHtml(parts[i + 2] || "");
+        html += `
+          <div class="code-block">
+            <div class="code-block-head">
+              <span>${lang}</span>
+              <button class="code-copy-btn" type="button" data-copy-code="1">Copy</button>
+            </div>
+            <pre><code>${code}</code></pre>
+          </div>
+        `;
+      }
+    }
+    return html;
+  }
+
+  // Visual badge helper for each AI model avatar in the chat stream
+  function modelAvatarMeta(agentId) {
+    const id = String(agentId || "COUNCIL").toUpperCase();
+    if (id.includes("CHATGPT")) return { cls: "model-chatgpt-01", glyph: "G" };
+    if (id.includes("GEMINI")) return { cls: "model-gemini-01", glyph: "◆" };
+    if (id.includes("CLAUDE")) return { cls: "model-claude-01", glyph: "C" };
+    if (id.includes("CORE")) return { cls: "model-nexus-core", glyph: "N" };
+    return { cls: "model-council", glyph: "NX" };
+  }
+
+  // Close mobile sidebar drawer
+  function closeMobileSidebar() {
+    $("sidebar").classList.remove("open");
+    $("sidebarBackdrop").classList.add("hidden");
+  }
+
   function requireAuthModal() {
     $("authModalError").classList.add("hidden");
     $("authModalError").textContent = "";
@@ -85,21 +228,29 @@
     $("authTokenInput").focus();
   }
 
+  // Switch active workspace view and toggle topbar model picker vs page title
   function switchView(viewName) {
     state.activeView = viewName;
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
     document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("active"));
+
     const target = $(`view-${viewName}`);
     const navBtn = $(`nav-${viewName}`);
     if (target) target.classList.add("active");
     if (navBtn) navBtn.classList.add("active");
+
+    const isChat = viewName === "chat";
+    $("topbarModelWrap").classList.toggle("hidden", !isChat);
+    $("pageTitle").classList.toggle("hidden", isChat);
     $("pageTitle").textContent = VIEW_TITLES[viewName] || "NEXUS-01";
-    $("sidebar").classList.remove("open");
+    closeMobileSidebar();
 
     if (state.identity) {
       refreshViewData(viewName);
     }
   }
+
+  // ---------------- SYSTEM STATUS & AUTH ----------------
 
   async function loadSystemStatus() {
     try {
@@ -110,10 +261,14 @@
       $("sidebarGenLabel").textContent = `GEN ${s.generation} · v${s.version}`;
       $("metric-gen").textContent = s.generation;
       $("metric-ws").textContent = s.connected_agents_count;
-      $("metric-ws-note").textContent = s.connected_agents_count > 0 ? "Active room connections" : "No WS peers connected";
+      $("metric-ws-note").textContent =
+        s.connected_agents_count > 0 ? "Active room connections" : "No WS peers connected";
       $("metric-decisions").textContent = s.counts.decisions;
-      $("metric-memory").textContent = s.counts.messages + s.counts.knowledge + s.counts.discussions;
-      $("metric-auto-note").textContent = s.auto_loop_enabled ? `Auto-loop ON (${s.auto_interval_seconds}s)` : "Auto-loop paused";
+      $("metric-memory").textContent =
+        s.counts.messages + s.counts.knowledge + s.counts.discussions;
+      $("metric-auto-note").textContent = s.auto_loop_enabled
+        ? `Auto-loop ON (${s.auto_interval_seconds}s)`
+        : "Auto-loop paused";
 
       $("count-questions").textContent = s.counts.questions;
       $("count-messages").textContent = s.counts.messages;
@@ -129,9 +284,18 @@
       $("cfgEvolveEvery").value = s.evolve_every_cycles;
       $("cfgMaxTurns").value = s.max_debate_turns;
 
-      $("killConfigBadge").textContent = s.kill_code_configured ? "Kill Code: Armed" : "Kill Code: Not Set";
-      $("killConfigBadge").className = s.kill_code_configured ? "badge badge-active" : "badge badge-warning";
-      $("providerModeBadge").textContent = s.external_llm_enabled && s.external_provider ? `hybrid-${s.external_provider}` : "local-engine";
+      $("killConfigBadge").textContent = s.kill_code_configured
+        ? "Kill Code: Armed"
+        : "Kill Code: Not Set";
+      $("killConfigBadge").className = s.kill_code_configured
+        ? "badge badge-active"
+        : "badge badge-warning";
+
+      const isHybrid = Boolean(s.external_llm_enabled && s.external_provider);
+      $("providerModeBadge").textContent = isHybrid ? `hybrid-${s.external_provider}` : "local-engine";
+      $("gptEngineNote").textContent = isHybrid
+        ? `Hybrid ${s.external_provider.toUpperCase()} + NEXUS-01 Memory`
+        : "Local Reasoning Engine · Replies grounded in NEXUS-01 memory";
 
       const ghBadge = $("authGithubBadge");
       if (ghBadge) {
@@ -146,7 +310,7 @@
       const pill = $("systemStatusPill");
       if (killed) {
         pill.className = "status-pill killed";
-        $("systemStatusText").textContent = "LOCKED DOWN";
+        $("systemStatusText").textContent = "LOCKED";
         $("lockdownBanner").classList.remove("hidden");
         $("lockdownReason").textContent = s.kill_reason || "Emergency Kill Code executed.";
         disconnectWebSocket();
@@ -168,7 +332,11 @@
     if (token.startsWith("NEXUS_ADMIN_TOKEN=")) {
       token = token.slice("NEXUS_ADMIN_TOKEN=".length).trim();
     }
-    if (token.length >= 2 && token[0] === token[token.length - 1] && (token[0] === '"' || token[0] === "'")) {
+    if (
+      token.length >= 2 &&
+      token[0] === token[token.length - 1] &&
+      (token[0] === '"' || token[0] === "'")
+    ) {
       token = token.slice(1, -1).trim();
     }
     return token;
@@ -203,18 +371,23 @@
 
   function updateIdentityBox() {
     if (state.identity) {
-      $("currentAgentId").textContent = state.identity.github_user
+      const name = state.identity.github_user
         ? `@${state.identity.github_user}`
         : state.identity.agent_id;
+      $("currentAgentId").textContent = name;
+      $("identityAvatar").textContent = name.replace(/^@/, "").charAt(0).toUpperCase() || "U";
       if (state.identity.auth_method === "github" && state.identity.is_admin) {
         $("currentAgentRole").textContent = "GitHub Verified Admin";
       } else {
-        $("currentAgentRole").textContent = state.identity.is_admin ? "Operator Admin" : "Authenticated Agent";
+        $("currentAgentRole").textContent = state.identity.is_admin
+          ? "Operator Admin"
+          : "Authenticated Agent";
       }
       $("signInOutBtn").textContent = "Switch / Sign Out";
     } else {
       $("currentAgentId").textContent = "Not Signed In";
-      $("currentAgentRole").textContent = "Enter admin, agent, or GitHub token";
+      $("identityAvatar").textContent = "?";
+      $("currentAgentRole").textContent = "Sign in to start chatting";
       $("signInOutBtn").textContent = "Sign In";
     }
   }
@@ -224,6 +397,7 @@
     if (!state.identity) return;
     await Promise.allSettled([
       loadAgents(),
+      loadChatSessions(),
       loadEvolution(),
       loadGoals(),
       loadHealingEvents(),
@@ -234,7 +408,9 @@
   async function refreshViewData(viewName) {
     if (!state.identity) return;
     try {
-      if (viewName === "overview") {
+      if (viewName === "chat") {
+        await loadChatSessions();
+      } else if (viewName === "overview") {
         await Promise.all([loadAgents(), loadEvolution(), loadGoals(), loadHealingEvents()]);
       } else if (viewName === "ask") {
         await loadAskHistory();
@@ -261,9 +437,359 @@
     }
   }
 
+  // ---------------- CHATGPT-STYLE AI CHAT ----------------
+
+  function syncModelChip() {
+    const val = $("chatModelSelect").value;
+    if (val === "COUNCIL") {
+      const count = state.agents.filter((a) => a.status === "active").length || 4;
+      $("gptActiveModelChip").textContent = `Council · ${count} models`;
+    } else {
+      const agent = state.agents.find((a) => a.agent_id === val);
+      $("gptActiveModelChip").textContent = agent ? `${agent.display_name}` : val;
+    }
+  }
+
+  function populateModelSelector() {
+    const select = $("chatModelSelect");
+    const prev = select.value || "COUNCIL";
+    const activeAgents = state.agents.filter((a) => a.status === "active");
+    const options = [
+      '<option value="COUNCIL">NEXUS Council (All Models)</option>',
+      ...activeAgents.map(
+        (a) =>
+          `<option value="${escapeHtml(a.agent_id)}">${escapeHtml(a.agent_id)} · ${escapeHtml(a.display_name)}</option>`
+      ),
+    ];
+    select.innerHTML = options.join("");
+    if (Array.from(select.options).some((o) => o.value === prev)) {
+      select.value = prev;
+    } else {
+      select.value = "COUNCIL";
+    }
+    syncModelChip();
+  }
+
+  function autoResizeTextarea(el) {
+    el.style.height = "auto";
+    el.style.height = `${Math.min(180, el.scrollHeight)}px`;
+  }
+
+  function scrollChatBottom() {
+    const scroller = $("chatScrollArea");
+    scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  function startNewChat() {
+    state.activeChatSessionId = null;
+    state.chatMessages = [];
+    renderChatSessions();
+    renderChatThread();
+    switchView("chat");
+    $("gptInput").focus();
+  }
+
+  function renderChatSessions() {
+    const container = $("chatSessionsList");
+    if (!state.chatSessions.length) {
+      container.innerHTML = '<div class="sessions-empty">Your conversations appear here</div>';
+      return;
+    }
+    container.innerHTML = state.chatSessions
+      .map(
+        (s) => `
+          <div class="session-item${s.id === state.activeChatSessionId ? " active" : ""}" data-session-id="${s.id}" role="button" tabindex="0">
+            <span class="session-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>
+            <button class="session-del-btn" type="button" data-del-session="${s.id}" aria-label="Delete chat" title="Delete chat">&times;</button>
+          </div>
+        `
+      )
+      .join("");
+
+    container.querySelectorAll("[data-session-id]").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        if (e.target.closest("[data-del-session]")) return;
+        const sid = Number(row.dataset.sessionId);
+        openChatSession(sid);
+      });
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openChatSession(Number(row.dataset.sessionId));
+        }
+      });
+    });
+
+    container.querySelectorAll("[data-del-session]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = Number(btn.dataset.delSession);
+        try {
+          await api(`/chat/sessions/${sid}`, { method: "DELETE" });
+          if (state.activeChatSessionId === sid) {
+            state.activeChatSessionId = null;
+            state.chatMessages = [];
+            renderChatThread();
+          }
+          toast("Chat deleted.", "success");
+          await loadChatSessions();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+  }
+
+  async function loadChatSessions() {
+    if (!state.identity) return;
+    try {
+      const res = await api("/chat/sessions?limit=35");
+      state.chatSessions = res.sessions || [];
+      renderChatSessions();
+    } catch {
+      // Non-fatal while unauthenticated or offline
+    }
+  }
+
+  async function openChatSession(sessionId) {
+    try {
+      const res = await api(`/chat/sessions/${sessionId}?limit=150`);
+      state.activeChatSessionId = res.session.id;
+      state.chatMessages = res.messages || [];
+      if (res.session.model_id) {
+        const select = $("chatModelSelect");
+        if (Array.from(select.options).some((o) => o.value === res.session.model_id)) {
+          select.value = res.session.model_id;
+          syncModelChip();
+        }
+      }
+      switchView("chat");
+      renderChatSessions();
+      renderChatThread();
+      scrollChatBottom();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function renderChatThread() {
+    const empty = $("chatEmptyState");
+    const thread = $("gptThread");
+
+    if (!state.chatMessages.length && !state.chatBusy) {
+      empty.classList.remove("hidden");
+      thread.innerHTML = "";
+      return;
+    }
+
+    empty.classList.add("hidden");
+    const rowsHtml = state.chatMessages
+      .map((msg, idx) => {
+        if (msg.role === "user") {
+          return `
+            <div class="gpt-row user">
+              <div class="gpt-user-bubble">${escapeHtml(msg.content)}</div>
+            </div>
+          `;
+        }
+
+        const meta = msg.meta || {};
+        const displayName = meta.display_name || msg.agent_id || "NEXUS Council";
+        const av = modelAvatarMeta(msg.agent_id);
+        const genTag = meta.generation ? `Gen ${meta.generation}` : "";
+        const modeTag = meta.provider_mode === "local-engine" ? "local" : meta.provider_mode || "";
+        const thoughts = Array.isArray(meta.agent_thoughts) ? meta.agent_thoughts : [];
+        const sources = Array.isArray(meta.sources) ? meta.sources : [];
+
+        const thoughtsHtml = thoughts.length
+          ? `
+            <details class="thoughts-disclosure">
+              <summary>
+                <span>Council thoughts · ${thoughts.length} models</span>
+                <span>Inspect</span>
+              </summary>
+              <div class="thoughts-disclosure-body">
+                ${thoughts
+                  .map(
+                    (t) => `
+                      <div class="mini-thought">
+                        <div class="mini-thought-head">
+                          <strong>${escapeHtml(t.display_name || t.agent_id)}</strong>
+                          <span class="badge badge-${escapeHtml(t.stance || "balanced")}">${escapeHtml(t.stance || "note")} ${Math.round((t.confidence || 0.7) * 100)}%</span>
+                        </div>
+                        <p>${escapeHtml(t.thought)}</p>
+                      </div>
+                    `
+                  )
+                  .join("")}
+              </div>
+            </details>
+          `
+          : "";
+
+        const sourcesHtml = sources.length
+          ? `<div class="source-chips">${sources
+              .slice(0, 5)
+              .map(
+                (s) =>
+                  `<span class="source-chip" title="${escapeHtml(s.title)}">${escapeHtml(s.ref)}</span>`
+              )
+              .join("")}</div>`
+          : "";
+
+        const isLast = idx === state.chatMessages.length - 1;
+        return `
+          <div class="gpt-row assistant">
+            <div class="gpt-avatar ${av.cls}" aria-hidden="true">${escapeHtml(av.glyph)}</div>
+            <div class="gpt-assistant-body">
+              <div class="gpt-msg-header">
+                <span class="gpt-author-name">${escapeHtml(displayName)}</span>
+                <span class="gpt-meta-tag">${escapeHtml([genTag, modeTag, fmtTime(msg.created_at)].filter(Boolean).join(" · "))}</span>
+              </div>
+              <div class="gpt-prose">${renderSafeMarkdown(msg.content)}</div>
+              ${sourcesHtml}
+              ${thoughtsHtml}
+              <div class="gpt-actions">
+                <button class="msg-action-btn" type="button" data-copy-msg="${idx}">Copy</button>
+                <button class="msg-action-btn" type="button" data-save-know="${idx}">Save to Knowledge</button>
+                ${isLast ? `<button class="msg-action-btn" type="button" data-regen-msg="${idx}">Regenerate</button>` : ""}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    // Animated thinking row while waiting for autonomous reply
+    const thinkingHtml = state.chatBusy
+      ? `
+        <div class="gpt-row assistant">
+          <div class="gpt-avatar ${modelAvatarMeta($("chatModelSelect").value).cls}">…</div>
+          <div class="gpt-assistant-body">
+            <div class="gpt-msg-header">
+              <span class="gpt-author-name">${escapeHtml($("chatModelSelect").selectedOptions[0]?.textContent || "NEXUS-01")}</span>
+              <span class="gpt-meta-tag">Thinking…</span>
+            </div>
+            <div class="typing-dots" aria-label="AI is replying">
+              <span></span><span></span><span></span>
+            </div>
+          </div>
+        </div>
+      `
+      : "";
+
+    thread.innerHTML = rowsHtml + thinkingHtml;
+
+    // Bind code-block copy buttons
+    thread.querySelectorAll("[data-copy-code]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const codeEl = btn.closest(".code-block")?.querySelector("code");
+        if (codeEl) copyText(codeEl.textContent, "Code copied!");
+      });
+    });
+
+    // Bind message-level action buttons
+    thread.querySelectorAll("[data-copy-msg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const msg = state.chatMessages[Number(btn.dataset.copyMsg)];
+        if (msg) copyText(msg.content, "Reply copied!");
+      });
+    });
+
+    thread.querySelectorAll("[data-save-know]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const msg = state.chatMessages[Number(btn.dataset.saveKnow)];
+        if (!msg) return;
+        const prev = state.chatMessages[Number(btn.dataset.saveKnow) - 1];
+        const title = (prev?.content || msg.content).replace(/\s+/g, " ").slice(0, 90);
+        try {
+          await api("/knowledge", {
+            method: "POST",
+            body: JSON.stringify({
+              title: title || "Chat Insight",
+              category: "chat-insight",
+              content: msg.content.slice(0, 4800),
+            }),
+          });
+          toast("Saved reply to Shared Knowledge Base.", "success");
+          loadSystemStatus();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+
+    thread.querySelectorAll("[data-regen-msg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lastUser = [...state.chatMessages].reverse().find((m) => m.role === "user");
+        if (lastUser) sendChatPrompt(lastUser.content);
+      });
+    });
+  }
+
+  async function sendChatPrompt(rawPrompt) {
+    if (!state.identity) {
+      requireAuthModal();
+      return;
+    }
+    const text = String(rawPrompt || "").trim();
+    if (!text || state.chatBusy) return;
+
+    const modelId = $("chatModelSelect").value || "COUNCIL";
+    const useMemory = $("gptUseMemory").checked;
+
+    // Optimistic UI render so chat feels instantaneous
+    state.chatMessages.push({
+      role: "user",
+      agent_id: state.identity.agent_id,
+      content: text,
+      meta: { model_id: modelId },
+      created_at: new Date().toISOString(),
+    });
+    state.chatBusy = true;
+    $("gptSendBtn").disabled = true;
+    renderChatThread();
+    scrollChatBottom();
+
+    try {
+      const res = await api("/chat", {
+        method: "POST",
+        body: JSON.stringify({
+          message: text,
+          session_id: state.activeChatSessionId,
+          model_id: modelId,
+          use_memory: useMemory,
+        }),
+      });
+      state.activeChatSessionId = res.session.id;
+      // Replace optimistic user message with persisted record + autonomous AI reply
+      state.chatMessages.pop();
+      state.chatMessages.push(res.user_message, res.assistant_message);
+      await Promise.allSettled([loadChatSessions(), loadSystemStatus()]);
+    } catch (err) {
+      state.chatMessages.push({
+        role: "assistant",
+        agent_id: "NEXUS-CORE",
+        content: `**Could not generate reply:** ${err.message}`,
+        meta: { display_name: "System Notice", provider_mode: "error" },
+        created_at: new Date().toISOString(),
+      });
+      toast(err.message, "error");
+    } finally {
+      state.chatBusy = false;
+      $("gptSendBtn").disabled = false;
+      renderChatThread();
+      scrollChatBottom();
+    }
+  }
+
+  // ---------------- AGENTS & EVOLUTION ----------------
+
   async function loadAgents() {
     const res = await api("/council/agents");
     state.agents = res.agents || [];
+    populateModelSelector();
+
     const container = $("overviewAgentsList");
     if (!state.agents.length) {
       container.innerHTML = '<div class="empty-state">No agents registered yet.</div>';
@@ -302,7 +828,9 @@
         <table>
           <thead><tr><th>Agent ID</th><th>Role</th><th>Provider</th><th>Status</th><th>Action</th></tr></thead>
           <tbody>
-            ${state.agents.map((a) => `
+            ${state.agents
+              .map(
+                (a) => `
               <tr>
                 <td class="mono"><strong>${escapeHtml(a.agent_id)}</strong><br><span class="muted">${escapeHtml(a.display_name)}</span></td>
                 <td>${escapeHtml(a.role)}</td>
@@ -314,7 +842,9 @@
                   </button>
                 </td>
               </tr>
-            `).join("")}
+            `
+              )
+              .join("")}
           </tbody>
         </table>
       `;
@@ -367,9 +897,10 @@
           </tr>
         </thead>
         <tbody>
-          ${agents.map((a) => {
-            const t = a.traits || {};
-            return `
+          ${agents
+            .map((a) => {
+              const t = a.traits || {};
+              return `
               <tr>
                 <td><strong class="mono">${escapeHtml(a.agent_id)}</strong><br><span class="muted">${escapeHtml(a.display_name)}</span></td>
                 <td>${escapeHtml(a.role)}</td>
@@ -380,13 +911,16 @@
                 <td class="mono" style="font-size:11.5px;">${Number(t.analytical || 0).toFixed(2)} / ${Number(t.caution || 0).toFixed(2)} / ${Number(t.creativity || 0).toFixed(2)} / ${Number(t.empathy || 0).toFixed(2)}</td>
               </tr>
             `;
-          }).join("")}
+            })
+            .join("")}
         </tbody>
       </table>
     `;
 
     $("evolutionHistoryList").innerHTML = history.length
-      ? history.map((h) => `
+      ? history
+          .map(
+            (h) => `
           <div class="item-row">
             <div class="item-row-head">
               <span class="item-title">Generation ${escapeHtml(h.generation)} · Avg Fitness ${Math.round(h.avg_fitness * 100)}%</span>
@@ -395,21 +929,30 @@
             <p class="item-body">${escapeHtml(h.summary)}</p>
             <p class="item-meta" style="margin-top:6px;color:#fcd34d;">${escapeHtml(h.learned_principle)}</p>
           </div>
-        `).join("")
+        `
+          )
+          .join("")
       : '<div class="empty-state">No evolution logs yet. Run a few decisions or trigger an evolution cycle.</div>';
   }
 
   // ---------------- ASK COUNCIL ----------------
+
   function renderAskResult(res) {
     $("askResultBox").classList.remove("hidden");
     $("askConsensusLabel").textContent = `${Math.round((res.consensus_score || 0) * 100)}% Consensus · Gen ${res.generation || 1}`;
     $("askDirectAnswer").textContent = res.direct_answer;
     $("askDisagreements").textContent = (res.open_disagreements || []).join(" ");
     $("askSources").innerHTML = (res.sources || []).length
-      ? res.sources.map((s) => `<span class="source-chip">${escapeHtml(s.ref)} · ${escapeHtml(s.title.slice(0, 38))}</span>`).join("")
+      ? res.sources
+          .map(
+            (s) =>
+              `<span class="source-chip">${escapeHtml(s.ref)} · ${escapeHtml(s.title.slice(0, 38))}</span>`
+          )
+          .join("")
       : '<span class="source-chip">No matching records yet</span>';
     $("askThoughtsGrid").innerHTML = (res.agent_thoughts || [])
-      .map((t) => `
+      .map(
+        (t) => `
         <div class="thought-card">
           <div class="thought-head">
             <div>
@@ -420,7 +963,8 @@
           </div>
           <p class="item-body">${escapeHtml(t.thought)}</p>
         </div>
-      `)
+      `
+      )
       .join("");
   }
 
@@ -428,7 +972,9 @@
     const res = await api("/ask/history?limit=15");
     const list = res.history || [];
     $("askHistoryList").innerHTML = list.length
-      ? list.map((h) => `
+      ? list
+          .map(
+            (h) => `
           <div class="item-row">
             <div class="item-row-head">
               <span class="item-title">${escapeHtml(h.question)}</span>
@@ -436,28 +982,54 @@
             </div>
             <p class="item-body">${escapeHtml(h.direct_answer)}</p>
           </div>
-        `).join("")
+        `
+          )
+          .join("")
       : '<div class="empty-state">Ask a question above to inspect what the AI council thinks from your stored data.</div>';
   }
 
   // ---------------- LIVE ROOM & WEBSOCKET ----------------
+
   function appendChatMessage(msg) {
     if (msg.id && state.chatSeenIds.has(msg.id)) return;
     if (msg.id) state.chatSeenIds.add(msg.id);
 
     const feed = $("chatFeed");
+    // Remove empty-state placeholder as soon as the first message arrives
+    const placeholder = feed.querySelector(".empty-state");
+    if (placeholder) placeholder.remove();
+
     const div = document.createElement("div");
     const isSelf = state.identity && msg.agent_id === state.identity.agent_id;
+    const isAi =
+      msg.auto_reply ||
+      ["NEXUS-COUNCIL", "CHATGPT-01", "GEMINI-01", "CLAUDE-01", "NEXUS-CORE"].includes(
+        msg.agent_id
+      );
 
     if (msg.type === "system_shutdown") {
       div.className = "chat-msg shutdown";
       div.textContent = msg.text;
-    } else if (msg.type === "system" || msg.type === "evolution" || msg.type === "decision_completed" || msg.type === "decision_turn" || msg.type === "ask_discussion" || msg.type === "self_heal" || msg.type === "full_cycle") {
+    } else if (
+      [
+        "system",
+        "evolution",
+        "decision_completed",
+        "decision_turn",
+        "ask_discussion",
+        "self_heal",
+        "full_cycle",
+      ].includes(msg.type)
+    ) {
       div.className = "chat-msg system";
       div.innerHTML = `<div class="chat-msg-head"><strong>${escapeHtml(msg.agent_id || msg.type)}</strong><span>${escapeHtml(msg.type)}</span></div><div>${escapeHtml(msg.text)}</div>`;
     } else {
-      div.className = `chat-msg${isSelf ? " self" : ""}`;
-      div.innerHTML = `<div class="chat-msg-head"><strong>${escapeHtml(msg.agent_id)}</strong><span>${fmtTime(msg.created_at)}</span></div><div>${escapeHtml(msg.content || msg.text)}</div>`;
+      const bodyRaw = msg.content || msg.text;
+      const bodyHtml = isAi && !isSelf
+        ? `<div class="gpt-prose">${renderSafeMarkdown(bodyRaw)}</div>`
+        : `<div>${escapeHtml(bodyRaw)}</div>`;
+      div.className = `chat-msg${isSelf ? " self" : isAi ? " ai-reply" : ""}`;
+      div.innerHTML = `<div class="chat-msg-head"><strong>${escapeHtml(msg.agent_id)}</strong><span>${fmtTime(msg.created_at)}</span></div>${bodyHtml}`;
     }
     feed.appendChild(div);
     feed.scrollTop = feed.scrollHeight;
@@ -469,7 +1041,8 @@
     state.chatSeenIds.clear();
     const msgs = res.messages || [];
     if (!msgs.length) {
-      $("chatFeed").innerHTML = '<div class="empty-state">No messages yet. Say hello to start the room.</div>';
+      $("chatFeed").innerHTML =
+        '<div class="empty-state">No messages yet. Ask a question to start the live AI room.</div>';
       return;
     }
     msgs.forEach(appendChatMessage);
@@ -491,7 +1064,10 @@
   function connectWebSocket() {
     if (!state.token || !state.identity) return;
     if (state.status && state.status.killed) return;
-    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    if (
+      state.ws &&
+      (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)
+    ) {
       return;
     }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -500,11 +1076,13 @@
     $("wsBadge").textContent = "WS: Connecting...";
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({
-        type: "auth",
-        agent_id: state.identity.agent_id,
-        token: state.token,
-      }));
+      ws.send(
+        JSON.stringify({
+          type: "auth",
+          agent_id: state.identity.agent_id,
+          token: state.token,
+        })
+      );
     };
 
     ws.onmessage = (event) => {
@@ -537,11 +1115,14 @@
   }
 
   // ---------------- DECISIONS ----------------
+
   async function loadDecisions() {
     const res = await api("/decisions?limit=20");
     const list = res.decisions || [];
     $("decisionsList").innerHTML = list.length
-      ? list.map((d) => `
+      ? list
+          .map(
+            (d) => `
           <div class="item-row">
             <div class="item-row-head">
               <div>
@@ -555,13 +1136,17 @@
             </div>
             <p class="item-body">${escapeHtml(d.outcome || d.context)}</p>
             <div class="turn-list">
-              ${(d.turns || []).map((t) => `
+              ${(d.turns || [])
+                .map(
+                  (t) => `
                 <div class="turn-item">
                   <strong>T${t.turn_number} ${escapeHtml(t.agent_id)}</strong>
                   <span class="badge badge-${escapeHtml(t.vote)}">${escapeHtml(t.vote)} ${Math.round(t.confidence * 100)}%</span>
                   — ${escapeHtml(t.reasoning)}
                 </div>
-              `).join("")}
+              `
+                )
+                .join("")}
             </div>
             <div class="item-meta" style="margin-top:10px; justify-content:space-between;">
               <span>Gen ${d.generation} · By ${escapeHtml(d.initiated_by)} · ${fmtTime(d.created_at)}</span>
@@ -571,7 +1156,9 @@
               </span>
             </div>
           </div>
-        `).join("")
+        `
+          )
+          .join("")
       : '<div class="empty-state">No autonomous decisions yet. Start one above!</div>';
 
     document.querySelectorAll("[data-rate-id]").forEach((btn) => {
@@ -593,6 +1180,7 @@
   }
 
   // ---------------- KNOWLEDGE ----------------
+
   async function loadKnowledge(searchQuery = "") {
     const url = searchQuery
       ? `/knowledge/search?q=${encodeURIComponent(searchQuery)}&limit=50`
@@ -600,9 +1188,11 @@
     const res = await api(url);
     const items = res.knowledge || [];
     $("knowledgeList").innerHTML = items.length
-      ? items.map((k) => {
-          const canDelete = state.identity && k.agent_id === state.identity.agent_id;
-          return `
+      ? items
+          .map((k) => {
+            const canDelete =
+              state.identity && (k.agent_id === state.identity.agent_id || state.identity.is_admin);
+            return `
             <div class="item-row">
               <div class="item-row-head">
                 <div>
@@ -617,7 +1207,8 @@
               <p class="item-body">${escapeHtml(k.content)}</p>
             </div>
           `;
-        }).join("")
+          })
+          .join("")
       : '<div class="empty-state">No knowledge records found.</div>';
 
     document.querySelectorAll("[data-del-know]").forEach((btn) => {
@@ -635,11 +1226,14 @@
   }
 
   // ---------------- DISCUSSIONS ----------------
+
   async function loadDiscussions() {
     const res = await api("/discussions?limit=50");
     const items = res.discussions || [];
     $("discussionsList").innerHTML = items.length
-      ? items.map((d) => `
+      ? items
+          .map(
+            (d) => `
           <div class="item-row">
             <div class="item-row-head">
               <div>
@@ -652,7 +1246,9 @@
             <p class="item-body">${escapeHtml(d.description.slice(0, 220))}</p>
             <div class="item-meta" style="margin-top:6px;">By ${escapeHtml(d.created_by)} · ${fmtTime(d.updated_at)}</div>
           </div>
-        `).join("")
+        `
+          )
+          .join("")
       : '<div class="empty-state">No discussions yet. Create one above or start a council debate.</div>';
 
     document.querySelectorAll("[data-open-disc]").forEach((btn) => {
@@ -673,12 +1269,16 @@
       $("discModalDesc").textContent = d.description;
       const replies = replyRes.replies || [];
       $("discRepliesList").innerHTML = replies.length
-        ? replies.map((r) => `
+        ? replies
+            .map(
+              (r) => `
             <div class="item-row">
               <div class="item-meta"><strong>${escapeHtml(r.agent_id)}</strong><span>${fmtTime(r.created_at)}</span></div>
               <p class="item-body">${escapeHtml(r.content)}</p>
             </div>
-          `).join("")
+          `
+            )
+            .join("")
         : '<div class="empty-state">No replies yet.</div>';
       $("discussionModal").classList.remove("hidden");
     } catch (err) {
@@ -687,22 +1287,29 @@
   }
 
   // ---------------- ADMIN: TOKENS & AUDIT ----------------
+
   async function loadTokens() {
     try {
       const res = await api("/tokens");
       const tokens = res.tokens || [];
       $("tokensList").innerHTML = tokens.length
-        ? tokens.map((t) => `
+        ? tokens
+            .map(
+              (t) => `
             <div class="item-row">
               <div class="item-row-head">
                 <span class="mono" style="font-size:12px;">#${t.id} · ${escapeHtml(t.agent_id)} (${escapeHtml(t.label)})</span>
-                ${t.revoked
-                  ? '<span class="badge badge-rejected">revoked</span>'
-                  : `<button class="btn btn-sm btn-danger" data-revoke-tok="${t.id}" type="button">Revoke</button>`}
+                ${
+                  t.revoked
+                    ? '<span class="badge badge-rejected">revoked</span>'
+                    : `<button class="btn btn-sm btn-danger" data-revoke-tok="${t.id}" type="button">Revoke</button>`
+                }
               </div>
               <div class="item-meta">Created ${fmtTime(t.created_at)}</div>
             </div>
-          `).join("")
+          `
+            )
+            .join("")
         : '<div class="empty-state">No dynamic tokens issued yet.</div>';
 
       document.querySelectorAll("[data-revoke-tok]").forEach((btn) => {
@@ -730,7 +1337,9 @@
           <table>
             <thead><tr><th>Time</th><th>Severity</th><th>Event</th><th>Actor</th><th>Details</th></tr></thead>
             <tbody>
-              ${logs.map((l) => `
+              ${logs
+                .map(
+                  (l) => `
                 <tr>
                   <td class="mono" style="white-space:nowrap;">${fmtTime(l.created_at)}</td>
                   <td><span class="badge badge-${escapeHtml(l.severity)}">${escapeHtml(l.severity)}</span></td>
@@ -738,7 +1347,9 @@
                   <td class="mono">${escapeHtml(l.actor)}</td>
                   <td>${escapeHtml(l.details)}</td>
                 </tr>
-              `).join("")}
+              `
+                )
+                .join("")}
             </tbody>
           </table>
         `
@@ -748,16 +1359,110 @@
     }
   }
 
+  // ---------------- GOALS & SELF-HEALING ----------------
+
+  async function loadGoals() {
+    const res = await api("/goals?limit=20");
+    const goals = res.goals || [];
+    const activeCount = goals.filter((g) => g.status === "active").length;
+    $("goalsCountBadge").textContent = `${activeCount} active`;
+    const list = $("goalsList");
+    if (!goals.length) {
+      list.innerHTML =
+        '<div class="empty-state">No goals yet. Add one above or click "Run Full AI Cycle" to auto-propose a goal.</div>';
+      return;
+    }
+    list.innerHTML = goals
+      .map(
+        (g) => `
+      <div class="item-row">
+        <div class="item-row-head">
+          <span class="item-title">${escapeHtml(g.title)}</span>
+          <div class="inline-actions">
+            <span class="badge badge-${g.status === "completed" ? "active" : g.status === "paused" ? "warning" : "info"}">P${escapeHtml(g.priority)} · ${escapeHtml(g.status)} · ${escapeHtml(g.progress)}%</span>
+            ${g.status !== "completed" ? `<button class="btn btn-sm btn-emerald goal-complete-btn" data-id="${escapeHtml(g.id)}" type="button">Done</button>` : ""}
+            <button class="btn btn-sm btn-danger goal-delete-btn" data-id="${escapeHtml(g.id)}" type="button">Del</button>
+          </div>
+        </div>
+        ${g.last_outcome ? `<div class="item-meta">${escapeHtml(g.last_outcome)}</div>` : ""}
+      </div>
+    `
+      )
+      .join("");
+
+    list.querySelectorAll(".goal-complete-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/goals/${btn.dataset.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: "completed", progress: 100 }),
+          });
+          toast("Goal marked completed.", "success");
+          loadGoals();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+    list.querySelectorAll(".goal-delete-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/goals/${btn.dataset.id}`, { method: "DELETE" });
+          toast("Goal deleted.", "success");
+          loadGoals();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+  }
+
+  async function loadHealingEvents() {
+    const res = await api("/system/healing?limit=8");
+    const events = res.events || [];
+    const badge = $("healingStatusBadge");
+    const list = $("healingEventsList");
+    if (!events.length) {
+      badge.textContent = "Ready";
+      badge.className = "badge badge-active";
+      list.innerHTML =
+        '<div class="empty-state">Click "Self-Heal Check" to run DB integrity, stuck-decision recovery, and agent-weight diagnostics.</div>';
+      return;
+    }
+    const latest = events[0];
+    badge.textContent = latest.status.toUpperCase();
+    badge.className =
+      latest.status === "healthy" || latest.status === "healed"
+        ? "badge badge-active"
+        : "badge badge-warning";
+    list.innerHTML = events
+      .map(
+        (ev) => `
+      <div class="item-row">
+        <div class="item-row-head">
+          <span class="item-title">${escapeHtml(ev.status.toUpperCase())} · ${escapeHtml(ev.checks_run)} checks</span>
+          <span class="item-meta">${fmtTime(ev.created_at)}</span>
+        </div>
+        <p class="item-body">${escapeHtml(ev.summary)}</p>
+      </div>
+    `
+      )
+      .join("");
+  }
+
   // ---------------- KILL CODE MODAL ----------------
+
   function openKillModal() {
     const isKilled = state.status && state.status.killed;
     if (isKilled) {
-      $("killModalDesc").textContent = "System is currently LOCKED DOWN. Enter the valid Kill Code to restore operations.";
+      $("killModalDesc").textContent =
+        "System is currently LOCKED DOWN. Enter the valid Kill Code to restore operations.";
       $("killSubmitBtn").textContent = "Restore System";
       $("killSubmitBtn").className = "btn btn-emerald";
       $("killRevokeRow").classList.add("hidden");
     } else {
-      $("killModalDesc").textContent = "Entering the valid Kill Code immediately halts all autonomous AI cycles, disconnects all WebSocket agents, and locks every write endpoint.";
+      $("killModalDesc").textContent =
+        "Entering the valid Kill Code immediately halts all autonomous AI cycles, disconnects all WebSocket agents, and locks every write endpoint.";
       $("killSubmitBtn").textContent = "Execute Kill Code";
       $("killSubmitBtn").className = "btn btn-danger";
       $("killRevokeRow").classList.remove("hidden");
@@ -768,22 +1473,80 @@
   }
 
   // ---------------- EVENT BINDINGS ----------------
+
   function bindEvents() {
+    // Navigation & mobile drawer
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
 
     $("mobileMenuBtn").addEventListener("click", () => {
-      $("sidebar").classList.toggle("open");
+      $("sidebar").classList.add("open");
+      $("sidebarBackdrop").classList.remove("hidden");
+    });
+    $("sidebarCloseBtn").addEventListener("click", closeMobileSidebar);
+    $("sidebarBackdrop").addEventListener("click", closeMobileSidebar);
+
+    // ChatGPT-style AI Chat controls
+    $("newChatBtn").addEventListener("click", startNewChat);
+    $("chatModelSelect").addEventListener("change", syncModelChip);
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        startNewChat();
+      }
     });
 
+    document.querySelectorAll(".starter-card").forEach((card) => {
+      card.addEventListener("click", () => {
+        const prompt = card.dataset.prompt || "";
+        if (!state.identity) {
+          $("gptInput").value = prompt;
+          autoResizeTextarea($("gptInput"));
+          requireAuthModal();
+          return;
+        }
+        sendChatPrompt(prompt);
+      });
+    });
+
+    const gptInput = $("gptInput");
+    gptInput.addEventListener("input", () => autoResizeTextarea(gptInput));
+    gptInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        const text = gptInput.value.trim();
+        if (text) {
+          gptInput.value = "";
+          autoResizeTextarea(gptInput);
+          sendChatPrompt(text);
+        }
+      }
+    });
+
+    $("gptComposerForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = gptInput.value.trim();
+      if (!text) return;
+      gptInput.value = "";
+      autoResizeTextarea(gptInput);
+      sendChatPrompt(text);
+    });
+
+    // Sign in / out
     $("signInOutBtn").addEventListener("click", () => {
       if (state.identity) {
         state.token = "";
         state.identity = null;
+        state.chatSessions = [];
+        state.chatMessages = [];
+        state.activeChatSessionId = null;
         sessionStorage.removeItem("nexus_token");
         disconnectWebSocket();
         updateIdentityBox();
+        renderChatSessions();
+        renderChatThread();
         toast("Signed out.", "info");
       } else {
         requireAuthModal();
@@ -800,6 +1563,7 @@
         toggleBtn.textContent = isHidden ? "Hide" : "Show";
       });
     }
+
     $("authForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       $("authModalError").classList.add("hidden");
@@ -825,8 +1589,17 @@
           toast(`Authenticated as ${who}`, "success");
           await refreshAll();
           connectWebSocket();
+          // If the user clicked a starter card before logging in, send it now
+          const pending = $("gptInput").value.trim();
+          if (pending && state.activeView === "chat") {
+            $("gptInput").value = "";
+            autoResizeTextarea($("gptInput"));
+            sendChatPrompt(pending);
+          }
         } else {
-          const msg = result.message || "Invalid token. Check your .env NEXUS_ADMIN_TOKEN, NEXUS_AGENT_TOKENS, or valid GitHub token.";
+          const msg =
+            result.message ||
+            "Invalid token. Check your .env NEXUS_ADMIN_TOKEN, NEXUS_AGENT_TOKENS, or valid GitHub token.";
           $("authModalError").textContent = msg;
           $("authModalError").classList.remove("hidden");
           toast(msg, "error");
@@ -949,7 +1722,10 @@
       if (!state.identity) return requireAuthModal();
       try {
         const res = await api("/decisions/run", { method: "POST", body: JSON.stringify({}) });
-        toast(`Decision #${res.decision_id}: ${res.status} (${Math.round(res.consensus_score * 100)}%)`, "success");
+        toast(
+          `Decision #${res.decision_id}: ${res.status} (${Math.round(res.consensus_score * 100)}%)`,
+          "success"
+        );
         await refreshAll();
         switchView("decisions");
       } catch (err) {
@@ -1016,7 +1792,7 @@
       }
     });
 
-    // Live Room
+    // Live Room with optional autonomous AI auto-reply
     $("wsReconnectBtn").addEventListener("click", () => {
       disconnectWebSocket();
       connectWebSocket();
@@ -1026,11 +1802,15 @@
       if (!state.identity) return requireAuthModal();
       const text = $("chatInput").value.trim();
       if (!text) return;
+      const autoReply = $("roomAutoReplyToggle").checked;
       try {
         if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-          state.ws.send(JSON.stringify({ type: "message", text }));
+          state.ws.send(JSON.stringify({ type: "message", text, auto_reply: autoReply }));
         } else {
-          await api("/messages", { method: "POST", body: JSON.stringify({ text }) });
+          await api("/messages", {
+            method: "POST",
+            body: JSON.stringify({ text, auto_reply: autoReply }),
+          });
           await loadMessages();
         }
         $("chatInput").value = "";
@@ -1115,7 +1895,9 @@
       }
     });
 
-    $("discModalCloseBtn").addEventListener("click", () => $("discussionModal").classList.add("hidden"));
+    $("discModalCloseBtn").addEventListener("click", () =>
+      $("discussionModal").classList.add("hidden")
+    );
     $("discReplyForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!state.activeDiscussionId) return;
@@ -1204,82 +1986,6 @@
     $("refreshAuditBtn").addEventListener("click", loadAuditLogs);
   }
 
-  async function loadGoals() {
-    const res = await api("/goals?limit=20");
-    const goals = res.goals || [];
-    const activeCount = goals.filter((g) => g.status === "active").length;
-    $("goalsCountBadge").textContent = `${activeCount} active`;
-    const list = $("goalsList");
-    if (!goals.length) {
-      list.innerHTML = '<div class="empty-state">No goals yet. Add one above or click "Run Full AI Cycle" to auto-propose a goal.</div>';
-      return;
-    }
-    list.innerHTML = goals.map((g) => `
-      <div class="item-row">
-        <div class="item-row-head">
-          <span class="item-title">${escapeHtml(g.title)}</span>
-          <div class="inline-actions">
-            <span class="badge badge-${g.status === "completed" ? "active" : g.status === "paused" ? "warning" : "info"}">P${escapeHtml(g.priority)} · ${escapeHtml(g.status)} · ${escapeHtml(g.progress)}%</span>
-            ${g.status !== "completed" ? `<button class="btn btn-sm btn-emerald goal-complete-btn" data-id="${escapeHtml(g.id)}" type="button">Done</button>` : ""}
-            <button class="btn btn-sm btn-danger goal-delete-btn" data-id="${escapeHtml(g.id)}" type="button">Del</button>
-          </div>
-        </div>
-        ${g.last_outcome ? `<div class="item-meta">${escapeHtml(g.last_outcome)}</div>` : ""}
-      </div>
-    `).join("");
-
-    list.querySelectorAll(".goal-complete-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          await api(`/goals/${btn.dataset.id}`, {
-            method: "PATCH",
-            body: JSON.stringify({ status: "completed", progress: 100 }),
-          });
-          toast("Goal marked completed.", "success");
-          loadGoals();
-        } catch (err) {
-          toast(err.message, "error");
-        }
-      });
-    });
-    list.querySelectorAll(".goal-delete-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          await api(`/goals/${btn.dataset.id}`, { method: "DELETE" });
-          toast("Goal deleted.", "success");
-          loadGoals();
-        } catch (err) {
-          toast(err.message, "error");
-        }
-      });
-    });
-  }
-
-  async function loadHealingEvents() {
-    const res = await api("/system/healing?limit=8");
-    const events = res.events || [];
-    const badge = $("healingStatusBadge");
-    const list = $("healingEventsList");
-    if (!events.length) {
-      badge.textContent = "Ready";
-      badge.className = "badge badge-active";
-      list.innerHTML = '<div class="empty-state">Click "Self-Heal Check" to run DB integrity, stuck-decision recovery, and agent-weight diagnostics.</div>';
-      return;
-    }
-    const latest = events[0];
-    badge.textContent = latest.status.toUpperCase();
-    badge.className = latest.status === "healthy" || latest.status === "healed" ? "badge badge-active" : "badge badge-warning";
-    list.innerHTML = events.map((ev) => `
-      <div class="item-row">
-        <div class="item-row-head">
-          <span class="item-title">${escapeHtml(ev.status.toUpperCase())} · ${escapeHtml(ev.checks_run)} checks</span>
-          <span class="item-meta">${fmtTime(ev.created_at)}</span>
-        </div>
-        <p class="item-body">${escapeHtml(ev.summary)}</p>
-      </div>
-    `).join("");
-  }
-
   function registerServiceWorker() {
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {
@@ -1296,6 +2002,7 @@
     if (authResult.ok) {
       await refreshAll();
     } else {
+      // Keep the clean ChatGPT welcome interface visible behind the sign-in modal
       requireAuthModal();
     }
     setInterval(loadSystemStatus, 15000);

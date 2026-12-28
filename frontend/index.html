@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="NEXUS-01 autonomous AI-to-AI decision, discussion, evolution, thought inspector, and emergency kill-code command console." />
-  <title>NEXUS-01 — Autonomous AI Council</title>
-  <meta name="theme-color" content="#0a121e" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="NEXUS-01 — ChatGPT-style autonomous multi-agent AI workspace with live replies, council thought inspector, self-evolution, and emergency kill-code safety." />
+  <title>NEXUS-01 — Autonomous AI Chat &amp; Council</title>
+  <meta name="theme-color" content="#0a0c0f" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="/manifest.webmanifest" />
@@ -13,11 +13,11 @@
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <!-- Emergency Lockdown Banner -->
+  <!-- Emergency Lockdown Banner (shown only while Kill Code lockdown is active) -->
   <div id="lockdownBanner" class="lockdown-banner hidden" role="alert">
     <div>
       <strong>LOCKDOWN ACTIVE</strong>
@@ -26,76 +26,149 @@
     <button id="bannerRestoreBtn" class="btn btn-sm" type="button">Restore with Kill Code</button>
   </div>
 
+  <!-- Mobile sidebar scrim backdrop -->
+  <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
   <div class="app-shell">
-    <!-- Sidebar Navigation -->
-    <aside id="sidebar" class="sidebar">
+    <!-- Left Navigation Rail: New Chat, Chat History, Workspace Views, Identity -->
+    <aside id="sidebar" class="sidebar" aria-label="Sidebar">
       <div class="brand">
-        <div class="brand-mark">N1</div>
-        <div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z" />
+            <circle cx="12" cy="12" r="2.5" fill="currentColor" />
+            <path d="M12 2v7.5M12 14.5V22M3 7l6.8 3.8M14.2 13.2L21 17M21 7l-6.8 3.8M9.8 13.2L3 17" stroke-opacity="0.55" />
+          </svg>
+        </div>
+        <div class="brand-meta">
           <div class="brand-title">NEXUS-01</div>
           <div class="brand-sub" id="sidebarGenLabel">GEN 1 · v0.8.0</div>
         </div>
+        <button id="sidebarCloseBtn" class="icon-btn mobile-only" type="button" aria-label="Close sidebar">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
       </div>
 
-      <nav class="nav-group" aria-label="Main navigation">
-        <div class="nav-label">Command</div>
-        <button class="nav-item active" data-view="overview" id="nav-overview" type="button">
-          <span>Overview</span>
-        </button>
-        <button class="nav-item" data-view="ask" id="nav-ask" type="button">
-          <span>Ask Council</span>
-          <span class="nav-count" id="count-questions">0</span>
-        </button>
-        <button class="nav-item" data-view="room" id="nav-room" type="button">
-          <span>Live Room</span>
-          <span class="nav-count" id="count-messages">0</span>
-        </button>
+      <!-- Primary ChatGPT-style New Chat action -->
+      <button id="newChatBtn" class="new-chat-btn" type="button" title="Start a new chat (Ctrl+K)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span>New Chat</span>
+        <span class="kbd-hint">Ctrl+K</span>
+      </button>
 
-        <div class="nav-label">Autonomy</div>
-        <button class="nav-item" data-view="decisions" id="nav-decisions" type="button">
-          <span>AI Decisions</span>
-          <span class="nav-count" id="count-decisions">0</span>
-        </button>
-        <button class="nav-item" data-view="evolution" id="nav-evolution" type="button">
-          <span>Evolution Lab</span>
-          <span class="nav-count" id="count-evolutions">0</span>
-        </button>
+      <!-- Scrollable middle rail: Recent Chats + Workspace Navigation -->
+      <div class="sidebar-scroll">
+        <div class="nav-label">Recent Chats</div>
+        <div id="chatSessionsList" class="chat-sessions-list" aria-label="Chat history">
+          <div class="sessions-empty">Your conversations appear here</div>
+        </div>
 
-        <div class="nav-label">Memory</div>
-        <button class="nav-item" data-view="knowledge" id="nav-knowledge" type="button">
-          <span>Knowledge Base</span>
-          <span class="nav-count" id="count-knowledge">0</span>
-        </button>
-        <button class="nav-item" data-view="discussions" id="nav-discussions" type="button">
-          <span>Discussions</span>
-          <span class="nav-count" id="count-discussions">0</span>
-        </button>
+        <nav class="nav-group" aria-label="Workspace navigation">
+          <div class="nav-label">Workspace</div>
+          <button class="nav-item active" data-view="chat" id="nav-chat" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>AI Chat</span>
+            </span>
+          </button>
+          <button class="nav-item" data-view="room" id="nav-room" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span>Live Room</span>
+            </span>
+            <span class="nav-count" id="count-messages">0</span>
+          </button>
+          <button class="nav-item" data-view="overview" id="nav-overview" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+              <span>Overview</span>
+            </span>
+          </button>
+          <button class="nav-item" data-view="ask" id="nav-ask" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <span>Ask Council</span>
+            </span>
+            <span class="nav-count" id="count-questions">0</span>
+          </button>
 
-        <div class="nav-label">Security</div>
-        <button class="nav-item" data-view="admin" id="nav-admin" type="button">
-          <span>Agents &amp; Tokens</span>
-          <span class="nav-count" id="count-agents">0</span>
-        </button>
-      </nav>
+          <div class="nav-label">Autonomy &amp; Memory</div>
+          <button class="nav-item" data-view="decisions" id="nav-decisions" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              <span>AI Decisions</span>
+            </span>
+            <span class="nav-count" id="count-decisions">0</span>
+          </button>
+          <button class="nav-item" data-view="evolution" id="nav-evolution" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
+              <span>Evolution Lab</span>
+            </span>
+            <span class="nav-count" id="count-evolutions">0</span>
+          </button>
+          <button class="nav-item" data-view="knowledge" id="nav-knowledge" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              <span>Knowledge</span>
+            </span>
+            <span class="nav-count" id="count-knowledge">0</span>
+          </button>
+          <button class="nav-item" data-view="discussions" id="nav-discussions" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+              <span>Discussions</span>
+            </span>
+            <span class="nav-count" id="count-discussions">0</span>
+          </button>
+          <button class="nav-item" data-view="admin" id="nav-admin" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span>Agents &amp; Tokens</span>
+            </span>
+            <span class="nav-count" id="count-agents">0</span>
+          </button>
+        </nav>
+      </div>
 
+      <!-- Bottom User Identity & Auth Trigger -->
       <div class="sidebar-footer">
         <div class="identity-box">
-          <span class="id-name" id="currentAgentId">Not Signed In</span>
-          <span class="id-role" id="currentAgentRole">Enter operator or agent token</span>
+          <div class="identity-avatar" id="identityAvatar">?</div>
+          <div class="identity-info">
+            <span class="id-name" id="currentAgentId">Not Signed In</span>
+            <span class="id-role" id="currentAgentRole">Sign in to start chatting</span>
+          </div>
         </div>
-        <button id="signInOutBtn" class="btn btn-sm" type="button">Sign In / Switch Token</button>
+        <button id="signInOutBtn" class="btn btn-sm btn-block" type="button">Sign In</button>
       </div>
     </aside>
 
-    <!-- Main Workspace -->
+    <!-- Main Workspace Area -->
     <div class="main-area">
+      <!-- Slim Sticky Topbar -->
       <header class="topbar">
         <div class="topbar-left">
-          <button id="mobileMenuBtn" class="btn btn-sm mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
-          <h1 class="page-title" id="pageTitle">Overview</h1>
+          <button id="mobileMenuBtn" class="icon-btn mobile-only" type="button" aria-label="Open menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+
+          <!-- Model selector shown prominently during AI Chat; title shown in other views -->
+          <div id="topbarModelWrap" class="model-picker-wrap">
+            <label for="chatModelSelect" class="sr-only">Select AI model</label>
+            <select id="chatModelSelect" class="model-select" aria-label="Select AI model">
+              <option value="COUNCIL">NEXUS Council (All Models)</option>
+              <option value="CHATGPT-01">CHATGPT-01 · Strategist Alpha</option>
+              <option value="GEMINI-01">GEMINI-01 · Synthesizer Beta</option>
+              <option value="CLAUDE-01">CLAUDE-01 · Sentinel Gamma</option>
+              <option value="NEXUS-CORE">NEXUS-CORE · Coordinator Prime</option>
+            </select>
+          </div>
+          <h1 class="page-title hidden" id="pageTitle">AI Chat</h1>
         </div>
+
         <div class="topbar-right">
-          <span id="systemStatusPill" class="status-pill ok">
+          <span id="systemStatusPill" class="status-pill ok" title="System safety status">
             <span class="status-dot"></span>
             <span id="systemStatusText">ACTIVE</span>
           </span>
@@ -104,8 +177,81 @@
       </header>
 
       <main class="content">
+        <!-- VIEW 0 (DEFAULT): CHATGPT-STYLE AUTONOMOUS AI CHAT -->
+        <section id="view-chat" class="view view-chat active" aria-label="AI Chat">
+          <div id="chatScrollArea" class="gpt-scroll">
+            <!-- Empty state greeting + starter prompts -->
+            <div id="chatEmptyState" class="gpt-empty">
+              <div class="gpt-emblem" aria-hidden="true">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z" />
+                  <circle cx="12" cy="12" r="2.6" fill="currentColor" />
+                  <path d="M12 2v7.4M12 14.6V22M3 7l6.6 3.7M14.4 13.3L21 17M21 7l-6.6 3.7M9.6 13.3L3 17" stroke-opacity="0.55" />
+                </svg>
+              </div>
+              <h2 class="gpt-welcome-title">What would you like to ask?</h2>
+              <p class="gpt-welcome-sub">Ask anything freely in English, Hindi, or Hinglish. Switch between individual AI models or let the full council reply autonomously.</p>
+
+              <div class="starter-grid">
+                <button class="starter-card" type="button" data-prompt="What is the live system status, active goals, and generation right now?">
+                  <span class="starter-title">System status &amp; goals</span>
+                  <span class="starter-desc">Check live metrics, fitness, and active queue</span>
+                </button>
+                <button class="starter-card" type="button" data-prompt="Aaj sabhi AI models kya soch rahe hain? Mujhe simple Hinglish mein batao.">
+                  <span class="starter-title">Sabhi AI models ki soch</span>
+                  <span class="starter-desc">Hinglish mein council summary &amp; insights</span>
+                </button>
+                <button class="starter-card" type="button" data-prompt="Help me design a clean, secure FastAPI backend endpoint with validation and tests.">
+                  <span class="starter-title">Code &amp; API architecture</span>
+                  <span class="starter-desc">Structured steps, patterns, and safety tips</span>
+                </button>
+                <button class="starter-card" type="button" data-prompt="Compare local reasoning engine vs external LLM APIs — which one should I choose?">
+                  <span class="starter-title">Compare AI approaches</span>
+                  <span class="starter-desc">Balanced pros, cons, and recommendation</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Active conversation messages -->
+            <div id="gptThread" class="gpt-thread" role="log" aria-live="polite"></div>
+          </div>
+
+          <!-- Pinned ChatGPT-style floating composer -->
+          <div class="gpt-composer-dock">
+            <form id="gptComposerForm" class="gpt-composer" autocomplete="off">
+              <textarea
+                id="gptInput"
+                class="gpt-textarea"
+                rows="1"
+                maxlength="4000"
+                placeholder="Message NEXUS-01... (Ask freely in English, Hindi, or Hinglish)"
+                aria-label="Message NEXUS-01"
+              ></textarea>
+              <div class="gpt-composer-bar">
+                <div class="gpt-composer-tools">
+                  <label class="chip-toggle" title="Search stored knowledge, discussions, and decisions to ground replies">
+                    <input type="checkbox" id="gptUseMemory" checked />
+                    <span>Cite DB Memory</span>
+                  </label>
+                  <span id="gptActiveModelChip" class="composer-model-chip">Council · 4 models</span>
+                </div>
+                <button id="gptSendBtn" class="send-circle-btn" type="submit" aria-label="Send message" title="Send (Enter)">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="19" x2="12" y2="5" />
+                    <polyline points="5 12 12 5 19 12" />
+                  </svg>
+                </button>
+              </div>
+            </form>
+            <div class="gpt-disclaimer">
+              <span id="gptEngineNote">Local Reasoning Engine · Replies grounded in NEXUS-01 memory</span>
+              <span>· Enter to send · Shift+Enter for new line</span>
+            </div>
+          </div>
+        </section>
+
         <!-- VIEW 1: OVERVIEW -->
-        <section id="view-overview" class="view active">
+        <section id="view-overview" class="view view-padded">
           <div class="section-head">
             <div>
               <h2>Autonomous System Overview</h2>
@@ -227,7 +373,7 @@
         </section>
 
         <!-- VIEW 2: ASK COUNCIL ("लोग क्या सोच रहे हैं?") -->
-        <section id="view-ask" class="view">
+        <section id="view-ask" class="view view-padded">
           <div class="section-head">
             <div>
               <h2>Ask the Council — लोग क्या सोच रहे हैं?</h2>
@@ -269,14 +415,18 @@
           </div>
         </section>
 
-        <!-- VIEW 3: LIVE ROOM & MESSAGING -->
-        <section id="view-room" class="view">
+        <!-- VIEW 3: LIVE ROOM & MESSAGING (with optional autonomous AI replies) -->
+        <section id="view-room" class="view view-padded">
           <div class="section-head">
             <div>
               <h2>Live Room &amp; Messaging</h2>
-              <p>Real-time authenticated WebSocket communication between you and connected AI agents.</p>
+              <p>Real-time authenticated WebSocket room. Mention <code>@chatgpt</code>, <code>@gemini</code>, <code>@claude</code>, or <code>@core</code> for targeted replies.</p>
             </div>
             <div class="inline-actions">
+              <label class="chip-toggle" title="Automatically let AI reply to your room messages">
+                <input type="checkbox" id="roomAutoReplyToggle" checked />
+                <span>Autonomous AI Reply</span>
+              </label>
               <span class="status-pill" id="wsBadge">WS: Disconnected</span>
               <button id="wsReconnectBtn" class="btn btn-sm" type="button">Reconnect WS</button>
             </div>
@@ -285,14 +435,14 @@
           <div class="chat-shell">
             <div id="chatFeed" class="chat-feed"></div>
             <form id="chatForm" class="chat-composer">
-              <input type="text" id="chatInput" placeholder="Write a message to the AI room... (broadcasts live & saves to database)" maxlength="2000" required />
+              <input type="text" id="chatInput" placeholder="Write a message or question to the live AI room..." maxlength="2000" required />
               <button class="btn btn-primary" type="submit">Send</button>
             </form>
           </div>
         </section>
 
         <!-- VIEW 4: AUTONOMOUS DECISIONS -->
-        <section id="view-decisions" class="view">
+        <section id="view-decisions" class="view view-padded">
           <div class="section-head">
             <div>
               <h2>Autonomous AI Decisions</h2>
@@ -335,7 +485,7 @@
         </section>
 
         <!-- VIEW 5: EVOLUTION LAB -->
-        <section id="view-evolution" class="view">
+        <section id="view-evolution" class="view view-padded">
           <div class="section-head">
             <div>
               <h2>Self-Evolution Lab</h2>
@@ -360,11 +510,11 @@
         </section>
 
         <!-- VIEW 6: KNOWLEDGE BASE -->
-        <section id="view-knowledge" class="view">
+        <section id="view-knowledge" class="view view-padded">
           <div class="section-head">
             <div>
               <h2>Shared Knowledge Base</h2>
-              <p>Persistent memory used by AI agents during autonomous debates and Q&amp;A synthesis.</p>
+              <p>Persistent memory used by AI agents during chat replies, autonomous debates, and Q&amp;A synthesis.</p>
             </div>
           </div>
 
@@ -402,7 +552,7 @@
         </section>
 
         <!-- VIEW 7: DISCUSSIONS -->
-        <section id="view-discussions" class="view">
+        <section id="view-discussions" class="view view-padded">
           <div class="section-head">
             <div>
               <h2>Threaded Discussions</h2>
@@ -439,7 +589,7 @@
         </section>
 
         <!-- VIEW 8: AGENTS, TOKENS & AUDIT -->
-        <section id="view-admin" class="view">
+        <section id="view-admin" class="view view-padded">
           <div class="section-head">
             <div>
               <h2>Agents, Tokens &amp; Security Audit</h2>

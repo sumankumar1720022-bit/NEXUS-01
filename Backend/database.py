@@ -353,6 +353,33 @@ def init_db(db_path=None) -> None:
             )
         """)
 
+        # Multi-turn AI Chat Sessions & Messages (ChatGPT-style interface)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT 'New chat',
+                model_id TEXT NOT NULL DEFAULT 'COUNCIL',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                meta_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (session_id)
+                    REFERENCES chat_sessions(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
         # Indexes
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)"
@@ -380,6 +407,12 @@ def init_db(db_path=None) -> None:
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_healing_events_created_at ON healing_events(created_at)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated_at ON chat_sessions(updated_at)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id, id)"
         )
 
         # Seed default system settings (without overwriting existing state)
@@ -1758,6 +1791,220 @@ def get_healing_events(limit: int = 20, db_path=None) -> List[Dict[str, Any]]:
         return results
 
 
+# ---------------- MULTI-TURN AI CHAT SESSIONS & MESSAGES ----------------
+
+
+def create_chat_session(
+    owner_id: str,
+    title: str = "New chat",
+    model_id: str = "COUNCIL",
+    db_path=None,
+) -> Dict[str, Any]:
+    """Create a persistent chat session owned by an authenticated user or agent."""
+    clean_owner = _validate_text(owner_id, "Owner ID", 80)
+    clean_title = _validate_text(title or "New chat", "Title", 160)
+    clean_model = _validate_text(model_id or "COUNCIL", "Model ID", 60).upper()
+    now = _utc_now()
+    with get_connection(db_path) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO chat_sessions (owner_id, title, model_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (clean_owner, clean_title, clean_model, now, now),
+        )
+        session_id = cursor.lastrowid
+        row = connection.execute(
+            "SELECT * FROM chat_sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+        data = dict(row)
+        data["message_count"] = 0
+        return data
+
+
+def get_chat_sessions(
+    owner_id: Optional[str] = None,
+    limit: int = 40,
+    db_path=None,
+) -> List[Dict[str, Any]]:
+    """List recent chat sessions with message counts, optionally scoped to an owner."""
+    _validate_positive_int(limit, "Limit")
+    database_path = _resolve_db_path(db_path)
+    if not database_path.exists():
+        return []
+    with get_connection(database_path) as connection:
+        if owner_id:
+            rows = connection.execute(
+                """
+                SELECT s.*, COUNT(m.id) AS message_count
+                FROM chat_sessions s
+                LEFT JOIN chat_messages m ON m.session_id = s.id
+                WHERE s.owner_id = ?
+                GROUP BY s.id
+                ORDER BY s.updated_at DESC, s.id DESC
+                LIMIT ?
+                """,
+                (owner_id, limit),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT s.*, COUNT(m.id) AS message_count
+                FROM chat_sessions s
+                LEFT JOIN chat_messages m ON m.session_id = s.id
+                GROUP BY s.id
+                ORDER BY s.updated_at DESC, s.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_chat_session_by_id(session_id: int, db_path=None) -> Optional[Dict[str, Any]]:
+    """Fetch a single chat session record by ID, or None if missing."""
+    _validate_positive_int(session_id, "Session ID")
+    database_path = _resolve_db_path(db_path)
+    if not database_path.exists():
+        return None
+    with get_connection(database_path) as connection:
+        row = connection.execute(
+            """
+            SELECT s.*, COUNT(m.id) AS message_count
+            FROM chat_sessions s
+            LEFT JOIN chat_messages m ON m.session_id = s.id
+            WHERE s.id = ?
+            GROUP BY s.id
+            """,
+            (session_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_chat_session(
+    session_id: int,
+    title: Optional[str] = None,
+    model_id: Optional[str] = None,
+    db_path=None,
+) -> Optional[Dict[str, Any]]:
+    """Update chat session title, active model, and updated_at timestamp."""
+    _validate_positive_int(session_id, "Session ID")
+    updates: List[str] = []
+    params: List[Any] = []
+    if title is not None:
+        updates.append("title = ?")
+        params.append(_validate_text(title, "Title", 160))
+    if model_id is not None:
+        updates.append("model_id = ?")
+        params.append(_validate_text(model_id, "Model ID", 60).upper())
+    updates.append("updated_at = ?")
+    params.append(_utc_now())
+    params.append(session_id)
+    with get_connection(db_path) as connection:
+        cursor = connection.execute(
+            f"UPDATE chat_sessions SET {', '.join(updates)} WHERE id = ?",
+            tuple(params),
+        )
+        if cursor.rowcount != 1:
+            return None
+        row = connection.execute(
+            "SELECT * FROM chat_sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def delete_chat_session(session_id: int, db_path=None) -> bool:
+    """Delete a chat session (cascades to all messages via foreign key)."""
+    _validate_positive_int(session_id, "Session ID")
+    database_path = _resolve_db_path(db_path)
+    if not database_path.exists():
+        return False
+    with get_connection(database_path) as connection:
+        cursor = connection.execute(
+            "DELETE FROM chat_sessions WHERE id = ?",
+            (session_id,),
+        )
+        return cursor.rowcount == 1
+
+
+def add_chat_message(
+    session_id: int,
+    role: str,
+    agent_id: str,
+    content: str,
+    meta: Optional[Dict[str, Any]] = None,
+    db_path=None,
+) -> Dict[str, Any]:
+    """Append a user or assistant message to a chat session and bump updated_at."""
+    _validate_positive_int(session_id, "Session ID")
+    clean_role = str(role or "").strip().lower()
+    if clean_role not in ("user", "assistant"):
+        raise ValueError("Chat message role must be 'user' or 'assistant'.")
+    clean_agent = _validate_text(agent_id, "Agent ID", 80)
+    clean_content = _validate_text(content, "Message content", 8000)
+    now = _utc_now()
+    meta_str = json.dumps(meta or {}, ensure_ascii=False)
+    with get_connection(db_path) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO chat_messages (session_id, role, agent_id, content, meta_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (session_id, clean_role, clean_agent, clean_content, meta_str, now),
+        )
+        connection.execute(
+            "UPDATE chat_sessions SET updated_at = ? WHERE id = ?",
+            (now, session_id),
+        )
+        msg_id = cursor.lastrowid
+    return {
+        "id": msg_id,
+        "session_id": session_id,
+        "role": clean_role,
+        "agent_id": clean_agent,
+        "content": clean_content,
+        "meta": meta or {},
+        "created_at": now,
+    }
+
+
+def get_chat_messages(
+    session_id: int,
+    limit: int = 100,
+    db_path=None,
+) -> List[Dict[str, Any]]:
+    """Return ordered messages for a chat session (oldest to newest)."""
+    _validate_positive_int(session_id, "Session ID")
+    _validate_positive_int(limit, "Limit")
+    database_path = _resolve_db_path(db_path)
+    if not database_path.exists():
+        return []
+    with get_connection(database_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT * FROM (
+                SELECT * FROM chat_messages
+                WHERE session_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+            )
+            ORDER BY id ASC
+            """,
+            (session_id, limit),
+        ).fetchall()
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["meta"] = json.loads(item.pop("meta_json", "{}") or "{}")
+            except json.JSONDecodeError:
+                item["meta"] = {}
+            results.append(item)
+        return results
+
+
 # ---------------- AGGREGATE DATA SNAPSHOT ----------------
 
 
@@ -1776,6 +2023,8 @@ def get_all_counts(db_path=None) -> Dict[str, int]:
             "audit_events": 0,
             "goals": 0,
             "healing_events": 0,
+            "chat_sessions": 0,
+            "chat_messages": 0,
         }
     with get_connection(database_path) as connection:
         def _count(table: str) -> int:
@@ -1793,4 +2042,6 @@ def get_all_counts(db_path=None) -> Dict[str, int]:
             "audit_events": _count("audit_log"),
             "goals": _count("autonomous_goals"),
             "healing_events": _count("healing_events"),
+            "chat_sessions": _count("chat_sessions"),
+            "chat_messages": _count("chat_messages"),
         }
