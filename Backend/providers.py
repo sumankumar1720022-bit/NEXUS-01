@@ -28,6 +28,32 @@ CONFIG_KEYS = {
     "OPENAI_MODEL", "GEMINI_MODEL", "ANTHROPIC_MODEL",
 }
 
+_LAST_PROVIDER_ERROR = ""
+
+
+def last_provider_error() -> str:
+    """Return a sanitized diagnostic for the most recent provider attempt."""
+    return _LAST_PROVIDER_ERROR
+
+
+def _safe_provider_error(exc: Exception) -> str:
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status in (401, 403):
+        return "Authentication rejected (check the provider key and account access)."
+    if status == 429:
+        return "Provider rate limit or quota reached (check usage and billing limits)."
+    if status and status >= 500:
+        return f"Provider service error (HTTP {status})."
+    if status:
+        return f"Provider request rejected (HTTP {status})."
+    name = type(exc).__name__.lower()
+    if "timeout" in name:
+        return "Provider request timed out."
+    if "connect" in name or "network" in name:
+        return "Could not connect to provider (check internet access)."
+    return "Provider request failed. Check server logs for details; secret values are not shown."
+
 
 def selected_provider() -> str:
     value = os.getenv("NEXUS_AI_PROVIDER", "auto").strip().lower()
@@ -203,17 +229,27 @@ async def _request_provider(provider: str, system_prompt: str, user_prompt: str,
 
 async def generate_with_provider(system_prompt: str, user_prompt: str,
                                  preferred: Optional[str] = None) -> Optional[Tuple[str, str]]:
+    global _LAST_PROVIDER_ERROR
+    _LAST_PROVIDER_ERROR = ""
     if os.getenv("NEXUS_ENABLE_EXTERNAL_LLM", "true").lower() != "true":
+        _LAST_PROVIDER_ERROR = "External AI is disabled (set NEXUS_ENABLE_EXTERNAL_LLM=true)."
         return None
     order = _provider_order()
+    if not order:
+        _LAST_PROVIDER_ERROR = "No provider is configured. Add a server-side API key and select a provider."
+        return None
     if preferred in PROVIDER_ENV and preferred in provider_status()["available"]:
         order = [preferred] + ([p for p in order if p != preferred] if provider_status()["fallback_enabled"] else [])
+    failures = []
     for provider in order:
         try:
-            return await _request_provider(provider, system_prompt, user_prompt)
-        except Exception:
-            # Do not leak provider response bodies, request headers, or API keys.
-            continue
+            result = await _request_provider(provider, system_prompt, user_prompt)
+            _LAST_PROVIDER_ERROR = ""
+            return result
+        except Exception as exc:
+            # Keep diagnostics useful without exposing response bodies, headers, or secrets.
+            failures.append(f"{provider}: {_safe_provider_error(exc)}")
+    _LAST_PROVIDER_ERROR = " All attempts failed: " + " ".join(failures)
     return None
 
 
