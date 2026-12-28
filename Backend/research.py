@@ -81,11 +81,11 @@ def _clean_result_url(raw_url: str) -> str:
 def build_task_plan(prompt: str, language: str = "en") -> List[str]:
     """Return a concise, user-visible approach (not private chain-of-thought)."""
     text = (prompt or "").lower()
-    if re.search(r"\\b(code|bug|error|debug|api|python|javascript|repo|github)\\b", text):
+    if re.search(r"\b(code|bug|error|debug|api|python|javascript|repo|github)\b", text):
         steps = ["Inspect the relevant code and existing behavior", "Identify the smallest safe change and likely edge cases", "Implement or explain the change, then verify it with tests"]
-    elif re.search(r"\\b(compare|versus|\\bvs\\b|best|choose|decision)\\b", text):
+    elif re.search(r"\b(compare|versus|\bvs\b|best|choose|decision)\b", text):
         steps = ["Define the decision criteria", "Compare credible evidence and trade-offs", "Recommend an option and explain when the alternative is better"]
-    elif re.search(r"\\b(latest|today|current|recent|news|price|202[5-9])\\b", text):
+    elif re.search(r"\b(latest|today|current|recent|news|price|202[5-9])\b", text):
         steps = ["Check current sources on the web", "Cross-check dates and important claims", "Summarize what is confirmed and what remains uncertain"]
     else:
         steps = ["Clarify the goal and relevant context", "Gather useful evidence from memory and, when relevant, the web", "Synthesize an answer, practical recommendation, and next step"]
@@ -98,13 +98,13 @@ def should_search_web(prompt: str) -> bool:
     if len(text) < 4:
         return False
     lower = text.lower()
-    if re.fullmatch(r"[\\d\\s+\\-*/().%^×÷=,?]+", text):
+    if re.fullmatch(r"[\d\s+\-*/().%^×÷=,?]+", text):
         return False
-    if re.match(r"^(what is|calculate|compute|solve|kitna hai|hisab)\\s+[\\d\\s+\\-*/().%^×÷=,?]+$", lower):
+    if re.match(r"^(what is|calculate|compute|solve|kitna hai|hisab)\s+[\d\s+\-*/().%^×÷=,?]+$", lower):
         return False
     skip_patterns = (
-        r"^(hi|hello|hey|namaste|namaskar|thanks|thank you|shukriya|how are you|kaise ho)\\b",
-        r"\\b(who are you|what can you do|system status|health check|generation status)\\b",
+        r"^(hi|hello|hey|namaste|namaskar|thanks|thank you|shukriya|how are you|kaise ho)\b",
+        r"\b(who are you|what can you do|system status|health check|generation status)\b",
     )
     return not any(re.search(pattern, lower) for pattern in skip_patterns)
 
