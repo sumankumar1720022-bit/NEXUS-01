@@ -1421,7 +1421,15 @@
       $("providerStatusBadge").className = active ? "badge badge-active" : "badge badge-warning";
       if (result) result.textContent = "";
       const admin = Boolean(state.identity && state.identity.is_admin);
-      ["providerSelect", "providerFallback", "openaiModel", "geminiModel", "anthropicModel"].forEach(id => { $(id).disabled = !admin; });
+      ["providerSelect", "providerFallback", "openaiModel", "geminiModel", "anthropicModel",
+        "openaiApiKey", "geminiApiKey", "saveOpenAIKeyBtn", "deleteOpenAIKeyBtn",
+        "saveGeminiKeyBtn", "deleteGeminiKeyBtn"].forEach(id => { $(id).disabled = !admin; });
+      $("openaiApiKey").value = "";
+      $("geminiApiKey").value = "";
+      $("openaiApiKey").placeholder = providers.openai && providers.openai.configured
+        ? "Key saved on server — enter a new key to replace" : "Paste OpenAI API key";
+      $("geminiApiKey").placeholder = providers.gemini && providers.gemini.configured
+        ? "Key saved on server — enter a new key to replace" : "Paste Gemini API key";
       $("providerPreferencesForm").querySelector('button[type="submit"]').disabled = !admin;
       $("testProviderBtn").disabled = !admin || !active;
       if (!admin && result) result.textContent = "Sign in with operator admin access to change or test providers.";
