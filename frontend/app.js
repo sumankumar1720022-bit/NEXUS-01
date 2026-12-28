@@ -1421,7 +1421,15 @@
       $("providerStatusBadge").className = active ? "badge badge-active" : "badge badge-warning";
       if (result) result.textContent = "";
       const admin = Boolean(state.identity && state.identity.is_admin);
-      ["providerSelect", "providerFallback", "openaiModel", "geminiModel", "anthropicModel"].forEach(id => { $(id).disabled = !admin; });
+      ["providerSelect", "providerFallback", "openaiModel", "geminiModel", "anthropicModel",
+        "openaiApiKey", "geminiApiKey", "saveOpenAIKeyBtn", "deleteOpenAIKeyBtn",
+        "saveGeminiKeyBtn", "deleteGeminiKeyBtn"].forEach(id => { $(id).disabled = !admin; });
+      $("openaiApiKey").value = "";
+      $("geminiApiKey").value = "";
+      $("openaiApiKey").placeholder = providers.openai && providers.openai.configured
+        ? "Key saved on server — enter a new key to replace" : "Paste OpenAI API key";
+      $("geminiApiKey").placeholder = providers.gemini && providers.gemini.configured
+        ? "Key saved on server — enter a new key to replace" : "Paste Gemini API key";
       $("providerPreferencesForm").querySelector('button[type="submit"]').disabled = !admin;
       $("testProviderBtn").disabled = !admin || !active;
       if (!admin && result) result.textContent = "Sign in with operator admin access to change or test providers.";
@@ -1459,13 +1467,59 @@
     }
   }
 
+  async function saveProviderCredential(provider) {
+    const input = $(provider === "openai" ? "openaiApiKey" : "geminiApiKey");
+    const button = $(provider === "openai" ? "saveOpenAIKeyBtn" : "saveGeminiKeyBtn");
+    const apiKey = input.value.trim();
+    if (!apiKey) {
+      $("providerResult").textContent = "Paste the new API key first.";
+      input.focus();
+      return;
+    }
+    button.disabled = true;
+    $("providerResult").textContent = "Saving credential on the backend…";
+    try {
+      const result = await api("/providers/credentials", {
+        method: "PUT",
+        body: JSON.stringify({ provider, api_key: apiKey }),
+      });
+      input.value = "";
+      $("providerResult").textContent = result.message || "API key saved.";
+      toast(provider.toUpperCase() + " API key saved.", "success");
+      await loadProviderSettings();
+    } catch (err) {
+      $("providerResult").textContent = err.message;
+      toast(err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function deleteProviderCredential(provider) {
+    const label = provider === "openai" ? "OpenAI" : "Gemini";
+    if (!window.confirm("Delete the saved " + label + " API key from the backend?")) return;
+    const button = $(provider === "openai" ? "deleteOpenAIKeyBtn" : "deleteGeminiKeyBtn");
+    button.disabled = true;
+    try {
+      const result = await api("/providers/credentials/" + provider, { method: "DELETE" });
+      $("providerResult").textContent = result.message || "API key deleted.";
+      toast(label + " API key deleted.", "success");
+      await loadProviderSettings();
+    } catch (err) {
+      $("providerResult").textContent = err.message;
+      toast(err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function testSelectedProvider() {
     const provider = $("providerSelect").value;
     if (provider === "auto") {
       const status = await api("/providers/status");
       const ready = Object.entries(status.providers || {}).filter((entry) => entry[1].configured).map((entry) => entry[0]);
       if (!ready.length) {
-        $("providerResult").textContent = "No API keys configured. Add a provider key to the server .env file first.";
+        $("providerResult").textContent = "No API keys configured. Add a key in Admin → AI Provider Settings first.";
         return;
       }
       for (const name of ready) {
@@ -2125,6 +2179,10 @@
 
     $("refreshAuditBtn").addEventListener("click", loadAuditLogs);
     $("providerPreferencesForm").addEventListener("submit", saveProviderPreferences);
+    $("saveOpenAIKeyBtn").addEventListener("click", () => saveProviderCredential("openai"));
+    $("saveGeminiKeyBtn").addEventListener("click", () => saveProviderCredential("gemini"));
+    $("deleteOpenAIKeyBtn").addEventListener("click", () => deleteProviderCredential("openai"));
+    $("deleteGeminiKeyBtn").addEventListener("click", () => deleteProviderCredential("gemini"));
     $("testProviderBtn").addEventListener("click", testSelectedProvider);
     $("refreshProvidersBtn").addEventListener("click", loadProviderSettings);
   }

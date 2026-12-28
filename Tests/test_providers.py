@@ -162,3 +162,38 @@ def test_provider_preferences_normalize_external_llm_flag(tmp_path, monkeypatch)
     lines = env_file.read_text(encoding="utf-8").splitlines()
     assert lines.count("NEXUS_ENABLE_EXTERNAL_LLM=true") == 1
     assert not any(line == "NEXUS_ENABLE_EXTERNAL_LLM=false" for line in lines)
+
+
+
+def test_provider_credentials_can_be_saved_and_deleted_without_exposure(tmp_path, monkeypatch):
+    from Backend.providers import (
+        delete_provider_credential,
+        provider_status,
+        save_provider_credential,
+    )
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("CUSTOM_SETTING=keep-me\n", encoding="utf-8")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    save_provider_credential(env_file, "openai", "sk-test-secret-value")
+    saved = env_file.read_text(encoding="utf-8")
+    assert "OPENAI_API_KEY=sk-test-secret-value" in saved
+    assert "CUSTOM_SETTING=keep-me" in saved
+    assert provider_status()["providers"]["openai"]["configured"] is True
+    assert "sk-test-secret-value" not in repr(provider_status())
+
+    delete_provider_credential(env_file, "openai")
+    assert "OPENAI_API_KEY=" in env_file.read_text(encoding="utf-8")
+    assert provider_status()["providers"]["openai"]["configured"] is False
+    assert "sk-test-secret-value" not in env_file.read_text(encoding="utf-8")
+
+
+def test_provider_credentials_reject_placeholders_and_unknown_provider(tmp_path):
+    import pytest
+    from Backend.providers import save_provider_credential
+
+    with pytest.raises(ValueError):
+        save_provider_credential(tmp_path / ".env", "gemini", "YOUR_ACTUAL_API_KEY")
+    with pytest.raises(ValueError):
+        save_provider_credential(tmp_path / ".env", "unknown", "some-key")

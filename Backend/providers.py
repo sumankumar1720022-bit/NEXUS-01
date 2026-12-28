@@ -132,6 +132,73 @@ def save_provider_preferences(env_path: Path, provider: str, fallback: bool,
     os.environ.update(values)
 
 
+
+def _write_private_env_values(env_path: Path, updates: Dict[str, str]) -> None:
+    """Atomically update private .env values without disturbing unrelated settings."""
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    seen = set()
+    output = []
+    for line in lines:
+        match = re.match(r"^\s*(?:export\s+)?([A-Z0-9_]+)\s*=", line)
+        if match and match.group(1) in updates:
+            key = match.group(1)
+            if key not in seen:
+                output.append(f"{key}={updates[key]}")
+                seen.add(key)
+        else:
+            output.append(line)
+    for key, value in updates.items():
+        if key not in seen:
+            output.append(f"{key}={value}")
+    data = "\n".join(output).rstrip() + "\n"
+    fd, temp_name = tempfile.mkstemp(prefix=".nexus-env-", dir=str(env_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temp_name, 0o600)
+        except OSError:
+            pass
+        os.replace(temp_name, env_path)
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
+    finally:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
+
+
+def save_provider_credential(env_path: Path, provider: str, api_key: str) -> None:
+    """Save a provider key only to the private server-side .env file."""
+    provider = (provider or "").strip().lower()
+    if provider not in {"openai", "gemini"}:
+        raise ValueError("Only OpenAI and Gemini credentials can be managed here.")
+    if not isinstance(api_key, str):
+        raise ValueError("API key must be text.")
+    key = api_key.strip()
+    if not key or len(key) > 4096 or "\n" in key or "\r" in key:
+        raise ValueError("Enter a valid API key without line breaks.")
+    if key.upper().startswith(("YOUR_", "PASTE_", "REPLACE_")):
+        raise ValueError("Replace the example placeholder with your actual API key.")
+    key_env = PROVIDER_ENV[provider][0]
+    _write_private_env_values(env_path, {key_env: key})
+    os.environ[key_env] = key
+
+
+def delete_provider_credential(env_path: Path, provider: str) -> None:
+    """Remove a provider key from the private server-side .env and runtime."""
+    provider = (provider or "").strip().lower()
+    if provider not in {"openai", "gemini"}:
+        raise ValueError("Only OpenAI and Gemini credentials can be managed here.")
+    key_env = PROVIDER_ENV[provider][0]
+    _write_private_env_values(env_path, {key_env: ""})
+    os.environ.pop(key_env, None)
+
+
 def _clean_model(value: str, default: str) -> str:
     model = (value or "").strip()
     if not model:
