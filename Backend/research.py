@@ -89,6 +89,8 @@ def should_search_web(prompt: str) -> bool:
     lower = text.lower()
     if re.fullmatch(r"[\d\s+\-*/().%^×÷=,?]+", text):
         return False
+    if re.match(r"^(what is|calculate|compute|solve|kitna hai|hisab)\s+[\d\s+\-*/().%^×÷=,?]+$", lower):
+        return False
     skip_patterns = (
         r"^(hi|hello|hey|namaste|namaskar|thanks|thank you|shukriya|how are you|kaise ho)\b",
         r"\b(who are you|what can you do|system status|health check|generation status)\b",
