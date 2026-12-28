@@ -2533,3 +2533,17 @@ input:focus, textarea:focus, select:focus {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* Provider diagnostics remain readable on narrow screens */
+.provider-result {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  padding: 10px 12px;
+  border: 1px solid rgba(139, 124, 255, 0.2);
+  border-radius: 10px;
+  background: rgba(139, 124, 255, 0.07);
+}
+.provider-result:empty { display: none; }
