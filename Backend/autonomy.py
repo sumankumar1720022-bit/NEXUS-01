@@ -16,7 +16,7 @@ import re
 from collections import Counter
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-import httpx
+import httpx2 as httpx
 
 from Backend.database import (
     add_decision_turn,
