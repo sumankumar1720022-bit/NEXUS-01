@@ -1861,16 +1861,40 @@ async def generate_chat_reply(
             provider_mode, reply_text = llm_res
 
     if not reply_text:
-        # Never turn weakly matched database rows into a fabricated conversational answer.
-        evidence_answer = _build_local_evidence_answer(clean_prompt, web_sources, lang)
-        if evidence_answer:
-            reply_text = evidence_answer
-        elif lang == "hi":
-            reply_text = "मैंने आपका सवाल समझ लिया है, लेकिन इस समय कोई बाहरी AI provider सक्रिय नहीं है और local engine इस सवाल का भरोसेमंद उत्तर नहीं बना सकता। कृपया Admin → AI Provider Settings में provider connection जाँचें।"
-        elif lang == "hinglish":
-            reply_text = "Aapka question samajh gaya, lekin abhi koi external AI provider active nahi hai. Local engine is sawal ka reliable answer nahi bana sakta. Admin → AI Provider Settings mein connection check karein."
+        # Keep deterministic, verifiable local capabilities available without a hosted key.
+        # Arithmetic is evaluated with the AST allow-list helper; never use eval().
+        math_answer = _try_safe_math(clean_prompt)
+        if math_answer:
+            if lang == "hi":
+                reply_text = f"सही उत्तर: {math_answer}"
+            elif lang == "hinglish":
+                reply_text = f"Sahi jawab: {math_answer}"
+            else:
+                reply_text = f"The answer is {math_answer}."
         else:
-            reply_text = "I understood your question, but no hosted AI provider is active and the local engine cannot answer this reliably. Check the provider connection in Admin → AI Provider Settings."
+            # Natural greetings/intros and narrowly supported facts are answered directly.
+            evidence_answer = _build_local_evidence_answer(clean_prompt, web_sources, lang)
+            if evidence_answer:
+                reply_text = evidence_answer
+            elif re.search(r"\b(status|system status|security active|security status|goals|agents|health)\b|सिस्टम स्टेटस|सुरक्षा सक्रिय|लक्ष्य", clean_prompt, re.IGNORECASE):
+                # This local path reads current NEXUS state; it does not invent a general answer.
+                reply_text = _build_local_chat_reply(
+                    prompt=clean_prompt,
+                    model_id=requested_model,
+                    selected_agent=selected_agent,
+                    sources=sources,
+                    meta=meta,
+                    agent_thoughts=agent_thoughts,
+                    history=history_list,
+                    lang=lang,
+                    db_path=db_path,
+                )
+            elif lang == "hi":
+                reply_text = "मैंने आपका सवाल समझ लिया है, लेकिन इस सवाल का भरोसेमंद उत्तर देने के लिए बाहरी AI provider सक्रिय नहीं है। Admin → AI Provider Settings में connection जाँचें।"
+            elif lang == "hinglish":
+                reply_text = "Aapka question samajh gaya, lekin iska reliable answer dene ke liye external AI provider active nahi hai. Admin → AI Provider Settings mein connection check karein."
+            else:
+                reply_text = "I understood your question, but no hosted AI provider is active and the local engine cannot answer this reliably. Check the provider connection in Admin → AI Provider Settings."
 
     # Surface retrieved evidence in local mode instead of presenting it as model knowledge.
     if web_sources:
