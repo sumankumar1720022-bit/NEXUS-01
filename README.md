@@ -53,6 +53,14 @@ node --check frontend/app.js && node --check frontend/sw.js
 python -m pytest -v
 ```
 
+## Autonomous Research & Improvement
+
+Chat replies now expose a short **Approach** plan and can perform read-only public-web research when useful. Search is time-bounded, optional, and fails open to the existing local response if the network is unavailable. Retrieved pages are treated as untrusted evidence; the answer includes source links and a structural verification report. Set `NEXUS_WEB_SEARCH_ENABLED=false` to disable web lookup.
+
+For stronger open-ended synthesis, configure an official external model provider below. Without a provider key, NEXUS-01 uses its local heuristic engine: it can plan simple steps, retrieve memory and web evidence, and format a grounded response, but it is not equivalent to a frontier LLM and does not independently train itself.
+
+Self-evolution adjusts bounded agent parameters and learned principles only. Runtime self-modification of executable code, authentication, permissions, or security policy is intentionally not enabled. Future code improvements should be proposed on a branch, tested, reviewed, and merged by the operator.
+
 ## Optional External AI Providers
 
 यह ऐप बिना किसी paid API key के **local reasoning engine** के साथ पूरी तरह चलता है। अगर आप आधिकारिक OpenAI या Gemini API से निष्कर्ष बेहतर करना चाहते हैं, तो `.env` में सेट करें:
