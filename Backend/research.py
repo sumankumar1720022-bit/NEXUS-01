@@ -84,7 +84,7 @@ def build_task_plan(prompt: str, language: str = "en") -> List[str]:
 def should_search_web(prompt: str) -> bool:
     """Skip search for small talk, deterministic arithmetic, and local status."""
     text = (prompt or "").strip()
-    if len(text) < 12:
+    if len(text) < 4:
         return False
     lower = text.lower()
     if re.fullmatch(r"[\d\s+\-*/().%^×÷=,?]+", text):
