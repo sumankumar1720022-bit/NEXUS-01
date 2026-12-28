@@ -8,8 +8,8 @@ def test_planner_returns_actionable_steps():
 
 
 def test_search_skips_greetings_and_arithmetic():
-    assert should_search_web("Hello!")
-    assert should_search_web("25 * 4")
+    assert should_search_web("Hello!") is False
+    assert should_search_web("25 * 4") is False
     assert should_search_web("How are you?") is False
 
 
