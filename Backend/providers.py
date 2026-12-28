@@ -109,7 +109,7 @@ def _clean_model(value: str, default: str) -> str:
     model = (value or "").strip()
     if not model:
         return default
-    if len(model) > 120 or not re.fullmatch(r"[A-Za-z0-9._:/-]+", model):
+    if len(model) > 120 or not re.fullmatch(r"[A-Za-z0-9._:-]+", model):
         raise ValueError("Model name contains unsupported characters.")
     return model
 
