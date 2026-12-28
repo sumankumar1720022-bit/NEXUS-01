@@ -72,7 +72,7 @@ def save_provider_preferences(env_path: Path, provider: str, fallback: bool,
     seen = set()
     output = []
     for line in lines:
-        match = re.match(r"^\\s*(?:export\\s+)?([A-Z0-9_]+)\\s*=", line)
+        match = re.match(r"^\s*(?:export\s+)?([A-Z0-9_]+)\s*=", line)
         if match and match.group(1) in CONFIG_KEYS:
             key = match.group(1)
             if key not in seen:
@@ -83,7 +83,7 @@ def save_provider_preferences(env_path: Path, provider: str, fallback: bool,
     for key, value in values.items():
         if key not in seen:
             output.append(f"{key}={value}")
-    data = "\\n".join(output).rstrip() + "\\n"
+    data = "\n".join(output).rstrip() + "\\n"
     fd, temp_name = tempfile.mkstemp(prefix=".nexus-env-", dir=str(env_path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -132,7 +132,7 @@ def _extract_openai(data: Dict[str, Any]) -> str:
         for content in item.get("content", []):
             if content.get("type") == "output_text":
                 chunks.append(content.get("text", ""))
-    return "\\n".join(chunks).strip()
+    return "\n".join(chunks).strip()
 
 
 def _extract_gemini(data: Dict[str, Any]) -> str:
@@ -140,7 +140,7 @@ def _extract_gemini(data: Dict[str, Any]) -> str:
     if not candidates:
         return ""
     parts = candidates[0].get("content", {}).get("parts", [])
-    return "\\n".join(p.get("text", "") for p in parts if isinstance(p.get("text"), str)).strip()
+    return "\n".join(p.get("text", "") for p in parts if isinstance(p.get("text"), str)).strip()
 
 
 async def _request_provider(provider: str, system_prompt: str, user_prompt: str,
@@ -195,7 +195,7 @@ async def _request_provider(provider: str, system_prompt: str, user_prompt: str,
             )
             response.raise_for_status()
             content = response.json().get("content", [])
-            answer = "\\n".join(x.get("text", "") for x in content if x.get("type") == "text").strip()
+            answer = "\n".join(x.get("text", "") for x in content if x.get("type") == "text").strip()
     if not answer:
         raise RuntimeError("Provider returned an empty response.")
     return f"{provider}:{model}", answer
