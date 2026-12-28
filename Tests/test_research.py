@@ -1,4 +1,5 @@
 from Backend.research import build_task_plan, should_search_web, verify_reply
+from Backend.autonomy import _build_local_evidence_answer
 
 
 def test_planner_returns_actionable_steps():
@@ -17,3 +18,17 @@ def test_verifier_reports_missing_citations():
     result = verify_reply("A short answer.", [{"title": "A", "url": "https://example.com"}])
     assert result["passed"] is False
     assert result["checks"]["web_citations_present"] is False
+
+
+
+def test_search_includes_short_factual_questions():
+    assert should_search_web("What is AI?") is True
+    assert should_search_web("Hello!") is False
+
+
+def test_local_ai_definition_answers_the_question_first():
+    answer = _build_local_evidence_answer("What is AI?", [], "en")
+    assert "Artificial intelligence" in answer
+    assert "discussion#" not in answer
+    assert "Direct answer" in answer
+    assert "recommendation" in answer.lower()
