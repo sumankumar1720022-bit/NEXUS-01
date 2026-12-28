@@ -708,8 +708,8 @@ async def update_ai_provider_preferences(
     except ValueError as err:
         raise HTTPException(422, str(err))
     record_audit_event(
-        actor=identity["agent_id"],
         event_type="ai_provider_preferences_updated",
+        actor=identity["agent_id"],
         severity="info",
         details=f"Provider={payload.provider}; fallback={payload.fallback_enabled}. API key values were not changed.",
     )
@@ -728,8 +728,8 @@ async def test_ai_provider_connection(
     try:
         result = await test_provider(payload.provider.strip().lower())
         record_audit_event(
-            actor=identity["agent_id"],
             event_type="ai_provider_connection_test",
+            actor=identity["agent_id"],
             severity="info",
             details=f"Provider connection test succeeded: {payload.provider.lower()}.",
         )
@@ -738,8 +738,8 @@ async def test_ai_provider_connection(
         raise HTTPException(422, str(err))
     except Exception:
         record_audit_event(
-            actor=identity["agent_id"],
             event_type="ai_provider_connection_test_failed",
+            actor=identity["agent_id"],
             severity="warning",
             details=f"Provider connection test failed: {payload.provider.lower()}. No credential or response details recorded.",
         )
