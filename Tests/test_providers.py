@@ -84,3 +84,35 @@ def test_provider_status_never_returns_api_key_values(monkeypatch):
     status = provider_status()
     assert status["providers"]["openai"]["configured"] is True
     assert "do-not-expose" not in repr(status)
+
+
+
+def test_provider_error_messages_are_sanitized():
+    from Backend.providers import _safe_provider_error
+
+    class FakeResponse:
+        status_code = 401
+
+    class FakeHTTPError(Exception):
+        response = FakeResponse()
+
+    message = _safe_provider_error(FakeHTTPError("secret-token-must-not-appear"))
+    assert "Authentication rejected" in message
+    assert "secret-token" not in message
+
+
+def test_provider_error_classifies_quota_and_timeout():
+    from Backend.providers import _safe_provider_error
+
+    class FakeResponse:
+        status_code = 429
+
+    class FakeRateLimit(Exception):
+        response = FakeResponse()
+
+    assert "quota" in _safe_provider_error(FakeRateLimit()).lower()
+
+    class ReadTimeout(Exception):
+        pass
+
+    assert "timed out" in _safe_provider_error(ReadTimeout()).lower()

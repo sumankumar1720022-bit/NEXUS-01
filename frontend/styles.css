@@ -2247,3 +2247,51 @@ input,select,textarea,button {accent-color:#42d6c5}
 @media (prefers-reduced-motion:reduce) {
   *,*::before,*::after {scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}
 }
+
+
+/* NEXUS Aurora usability pass: room, provider settings and compact screens. */
+#view-room .section-head,
+#view-admin .section-head { gap:18px; align-items:flex-start; }
+#view-room .section-head > div:first-child { max-width:760px; }
+#view-room .section-head p { color:var(--text-secondary); line-height:1.7; }
+#view-room .inline-actions { flex-wrap:wrap; justify-content:flex-end; }
+#view-room .chat-shell {
+  overflow:hidden; border:1px solid var(--border-strong); border-radius:20px;
+  background:linear-gradient(160deg,rgba(17,30,49,.94),rgba(10,19,33,.96));
+  box-shadow:0 20px 55px rgba(0,0,0,.2);
+}
+#view-room .chat-feed { padding:clamp(14px,2.5vw,28px); }
+#view-room .chat-composer {
+  display:flex; gap:10px; padding:14px;
+  border-top:1px solid var(--border); background:rgba(8,15,27,.76);
+}
+#view-room .chat-composer input { min-width:0; flex:1; }
+.provider-panel {
+  border:1px solid rgba(66,214,197,.2);
+  background:linear-gradient(145deg,rgba(17,32,51,.96),rgba(11,21,36,.96));
+  box-shadow:0 18px 48px rgba(0,0,0,.18);
+}
+.provider-panel .panel-header { align-items:flex-start; gap:14px; }
+.provider-panel .panel-title { color:var(--text-primary); }
+.provider-panel .provider-help { max-width:920px; line-height:1.65; }
+.provider-panel .provider-result { overflow-wrap:anywhere; }
+.provider-key-grid { gap:10px; }
+@media (max-width:768px) {
+  #view-room .section-head { display:flex; flex-direction:column; align-items:stretch; }
+  #view-room .inline-actions { justify-content:flex-start; }
+  #view-room .chat-shell { min-height:55vh; border-radius:16px; }
+  #view-room .chat-composer { gap:8px; padding:10px; }
+  #view-room .chat-composer input { width:100%; font-size:14px; }
+  #view-room .chat-composer .btn { flex:0 0 auto; min-height:42px; }
+  #view-admin .provider-panel { padding:14px; }
+  .provider-panel .panel-header { flex-direction:column; }
+  .provider-panel .form-row { grid-template-columns:minmax(0,1fr); }
+  .provider-panel .inline-actions { display:grid; grid-template-columns:1fr; }
+  .provider-panel .inline-actions .btn { width:100%; justify-content:center; }
+}
+@media (max-width:420px) {
+  .topbar { gap:6px; }
+  .topbar .status-pill { max-width:112px; overflow:hidden; text-overflow:ellipsis; }
+  #view-room .section-head h2 { font-size:21px; }
+  #view-room .chat-feed { padding:12px; }
+}
