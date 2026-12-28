@@ -1639,6 +1639,18 @@ def _build_local_chat_reply(
 def _build_local_evidence_answer(prompt: str, web_sources: List[Dict[str, Any]], lang: str) -> str:
     """Answer the question first using safe local knowledge or relevant public snippets."""
     q = (prompt or "").lower()
+    # Keep simple conversational turns natural even when no hosted model is configured.
+    intro = re.match(r"^(?:hi|hello|hey)[.! ]*$", q)
+    named_intro = re.match(r"^(?:i am|i'm|my name is)\s+([a-z][a-z0-9_-]{0,30})[.! ]*$", q)
+    hindi_intro = re.match(r"^(?:मेरा नाम|मैं)\s*([\u0900-\u097fA-Za-z]{1,30})\s*(?:है|हूँ)?[.! ]*$", (prompt or "").strip())
+    if intro or named_intro or hindi_intro:
+        name = named_intro.group(1).title() if named_intro else (hindi_intro.group(1) if hindi_intro else "")
+        if lang == "hi":
+            return f"नमस्ते {name}! NEXUS में आपका स्वागत है। आज मैं आपकी किस काम में मदद करूँ?" if name else "नमस्ते! NEXUS में आपका स्वागत है। आज मैं आपकी किस काम में मदद करूँ?"
+        if lang == "hinglish":
+            return f"Hi {name}! NEXUS mein welcome. Aaj main aapki kis cheez mein help karun?" if name else "Hi! NEXUS mein welcome. Aaj main aapki kis cheez mein help karun?"
+        return f"Hi {name}! Nice to meet you. What would you like help with today?" if name else "Hello! What would you like help with today?"
+
     if re.search(r"\bwhat is (an? )?ai\b|\bdefine ai\b|\bartificial intelligence\b", q):
         if lang == "hi":
             parts = [
@@ -1849,20 +1861,40 @@ async def generate_chat_reply(
             provider_mode, reply_text = llm_res
 
     if not reply_text:
-        reply_text = _build_local_chat_reply(
-            prompt=clean_prompt,
-            model_id=requested_model,
-            selected_agent=selected_agent,
-            sources=sources,
-            meta=meta,
-            agent_thoughts=agent_thoughts,
-            history=history_list,
-            lang=lang,
-            db_path=db_path,
-        )
-        evidence_answer = _build_local_evidence_answer(clean_prompt, web_sources, lang)
-        if evidence_answer:
-            reply_text = evidence_answer
+        # Keep deterministic, verifiable local capabilities available without a hosted key.
+        # Arithmetic is evaluated with the AST allow-list helper; never use eval().
+        math_answer = _try_safe_math(clean_prompt)
+        if math_answer:
+            if lang == "hi":
+                reply_text = f"सही उत्तर: {math_answer}"
+            elif lang == "hinglish":
+                reply_text = f"Sahi jawab: {math_answer}"
+            else:
+                reply_text = f"The answer is {math_answer}."
+        else:
+            # Natural greetings/intros and narrowly supported facts are answered directly.
+            evidence_answer = _build_local_evidence_answer(clean_prompt, web_sources, lang)
+            if evidence_answer:
+                reply_text = evidence_answer
+            elif re.search(r"\b(status|system status|security active|security status|goals|agents|health)\b|सिस्टम स्टेटस|सुरक्षा सक्रिय|लक्ष्य", clean_prompt, re.IGNORECASE):
+                # This local path reads current NEXUS state; it does not invent a general answer.
+                reply_text = _build_local_chat_reply(
+                    prompt=clean_prompt,
+                    model_id=requested_model,
+                    selected_agent=selected_agent,
+                    sources=sources,
+                    meta=meta,
+                    agent_thoughts=agent_thoughts,
+                    history=history_list,
+                    lang=lang,
+                    db_path=db_path,
+                )
+            elif lang == "hi":
+                reply_text = "मैंने आपका सवाल समझ लिया है, लेकिन इस सवाल का भरोसेमंद उत्तर देने के लिए बाहरी AI provider सक्रिय नहीं है। Admin → AI Provider Settings में connection जाँचें।"
+            elif lang == "hinglish":
+                reply_text = "Aapka question samajh gaya, lekin iska reliable answer dene ke liye external AI provider active nahi hai. Admin → AI Provider Settings mein connection check karein."
+            else:
+                reply_text = "I understood your question, but no hosted AI provider is active and the local engine cannot answer this reliably. Check the provider connection in Admin → AI Provider Settings."
 
     # Surface retrieved evidence in local mode instead of presenting it as model knowledge.
     if web_sources:
