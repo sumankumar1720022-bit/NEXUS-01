@@ -284,3 +284,206 @@ def test_foreign_key_cascade_deletes_discussion_replies(tmp_path):
     assert len(get_discussion_replies(disc_id, db_path=db_path)) == 1
     assert delete_discussion(disc_id, db_path=db_path) is True
     assert get_discussion_replies(disc_id, db_path=db_path) == []
+
+
+def test_kill_code_rotation_invalidates_env_code(client):
+    rotated = client.post(
+        "/system/kill-code",
+        headers=admin_headers(),
+        json={"current_kill_code": "EMERGENCY-CODE-99", "new_kill_code": "ROTATED-CODE-2026"},
+    )
+    assert rotated.status_code == 200
+
+    # Old env NEXUS_KILL_CODE must no longer work after rotation
+    old_attempt = client.post("/system/kill", json={"kill_code": "EMERGENCY-CODE-99"})
+    assert old_attempt.status_code == 403
+    assert client.get("/system/status").json()["killed"] is False
+
+    # New rotated code works for both kill and restore
+    killed = client.post("/system/kill", json={"kill_code": "ROTATED-CODE-2026"})
+    assert killed.status_code == 200
+    assert killed.json()["killed"] is True
+
+    # Old env code must also be rejected on restore
+    assert client.post("/system/restore", json={"kill_code": "EMERGENCY-CODE-99"}).status_code == 403
+    assert client.get("/system/status").json()["killed"] is True
+
+    restored = client.post("/system/restore", json={"kill_code": "ROTATED-CODE-2026"})
+    assert restored.status_code == 200
+    assert restored.json()["killed"] is False
+
+
+def test_websocket_broadcasts_persisted_message_id(client):
+    with client.websocket_connect("/ws/agents") as ws:
+        ws.send_json({"type": "auth", "agent_id": "CHATGPT-01", "token": "agent-secret-1"})
+        assert ws.receive_json()["type"] == "system"
+
+        ws.send_json({"type": "message", "text": "Hello with persisted id"})
+        broadcast = ws.receive_json()
+        assert broadcast["type"] == "agent_message"
+        assert isinstance(broadcast.get("id"), int)
+        assert broadcast["id"] >= 1
+        assert broadcast["agent_id"] == "CHATGPT-01"
+        assert broadcast["text"] == "Hello with persisted id"
+
+    history = client.get("/messages", headers=agent_headers())
+    assert history.status_code == 200
+    assert any(m["id"] == broadcast["id"] for m in history.json()["messages"])
+
+
+def test_admin_can_update_and_delete_other_agent_knowledge(client):
+    created = client.post(
+        "/knowledge",
+        headers=agent_headers(),
+        json={"title": "Agent Note", "content": "Original content", "category": "ops"},
+    )
+    assert created.status_code == 201
+    kid = created.json()["knowledge"]["id"]
+
+    # Another non-admin agent is still blocked
+    other_headers = {"Authorization": "Bearer agent-secret-2"}
+    assert client.put(
+        f"/knowledge/{kid}",
+        headers=other_headers,
+        json={"title": "Hijack", "content": "Nope", "category": "ops"},
+    ).status_code == 403
+    assert client.delete(f"/knowledge/{kid}", headers=other_headers).status_code == 403
+
+    # Operator Admin can update and delete any knowledge item
+    upd = client.put(
+        f"/knowledge/{kid}",
+        headers=admin_headers(),
+        json={"title": "Admin Revised", "content": "Updated by operator", "category": "security"},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["knowledge"]["title"] == "Admin Revised"
+
+    deleted = client.delete(f"/knowledge/{kid}", headers=admin_headers())
+    assert deleted.status_code == 200
+    assert client.get(f"/knowledge/{kid}", headers=admin_headers()).status_code == 404
+
+
+def test_ask_council_supports_hinglish(client):
+    client.post(
+        "/knowledge",
+        headers=admin_headers(),
+        json={
+            "title": "Suraksha Guidelines",
+            "content": "Kill code aur audit log hamesha active rehna chahiye.",
+            "category": "security",
+        },
+    )
+    resp = client.post(
+        "/ask",
+        headers=admin_headers(),
+        json={"question": "Suraksha ke bare mein sab log kya soch rahe hain?"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["language"] == "hinglish"
+    assert len(data["agent_thoughts"]) >= 4
+    assert "data" in data["direct_answer"].lower()
+    assert any("suraksha" in t["thought"].lower() or "hisaab" in t["thought"].lower() for t in data["agent_thoughts"])
+
+
+def test_self_healing_recovers_corrupted_state(client):
+    from Backend.database import get_connection
+
+    # Inject recoverable anomalies directly into SQLite
+    with get_connection() as conn:
+        conn.execute("UPDATE agents SET fitness_score = 9.9, decision_weight = 0.01 WHERE agent_id = 'GEMINI-01'")
+        conn.execute(
+            "INSERT INTO decisions (topic, category, context, initiated_by, status, outcome, created_at) "
+            "VALUES ('Stuck Topic', 'ops', '', 'NEXUS-CORE', 'deliberating', '', '2026-01-01T00:00:00Z')"
+        )
+        conn.execute("DELETE FROM system_state WHERE key = 'max_debate_turns'")
+
+    heal = client.post("/system/self-heal", headers=admin_headers())
+    assert heal.status_code == 200
+    report = heal.json()
+    assert report["status"] == "healed"
+    assert report["issues_found"] >= 3
+    assert report["issues_fixed"] >= 3
+    assert report["details"]["integrity_ok"] is True
+
+    # Subsequent check is cleanly healthy
+    again = client.post("/system/self-heal", headers=admin_headers())
+    assert again.status_code == 200
+    assert again.json()["status"] == "healthy"
+    assert again.json()["issues_found"] == 0
+
+    # Healing history recorded
+    events = client.get("/system/healing", headers=admin_headers())
+    assert events.status_code == 200
+    assert events.json()["count"] >= 2
+
+
+def test_autonomous_goals_crud(client):
+    created = client.post(
+        "/goals",
+        headers=admin_headers(),
+        json={"title": "Strengthen offline reasoning", "description": "Improve evidence citations", "priority": 1},
+    )
+    assert created.status_code == 201
+    goal_id = created.json()["goal"]["id"]
+    assert created.json()["goal"]["status"] == "active"
+
+    listed = client.get("/goals", headers=admin_headers())
+    assert listed.status_code == 200
+    assert any(g["id"] == goal_id for g in listed.json()["goals"])
+
+    patched = client.patch(
+        f"/goals/{goal_id}",
+        headers=admin_headers(),
+        json={"progress": 100},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["goal"]["status"] == "completed"
+    assert patched.json()["goal"]["progress"] == 100
+
+    deleted = client.delete(f"/goals/{goal_id}", headers=admin_headers())
+    assert deleted.status_code == 200
+    assert all(g["id"] != goal_id for g in client.get("/goals", headers=admin_headers()).json()["goals"])
+
+
+def test_full_ai_cycle_advances_goal_and_heals(client):
+    resp = client.post("/autonomy/cycle", headers=admin_headers(), json={"force_evolve": True})
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["goal_auto_created"] is True
+    assert data["goal"]["progress"] >= 25
+    assert data["decision"]["decision_id"] >= 1
+    assert data["healing"]["status"] in ("healthy", "healed")
+    assert data["evolution"] is not None
+    assert data["evolution"]["generation"] >= 2
+
+
+def test_pwa_routes_and_apk_download(client):
+    m1 = client.get("/manifest.webmanifest")
+    assert m1.status_code == 200
+    assert m1.json()["short_name"] == "NEXUS-01"
+    assert "manifest+json" in m1.headers.get("content-type", "")
+
+    m2 = client.get("/manifest.json")
+    assert m2.status_code == 200
+
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers.get("service-worker-allowed") == "/"
+    assert "CACHE_NAME" in sw.text
+
+    icon192 = client.get("/icons/icon-192.png")
+    assert icon192.status_code == 200
+    assert icon192.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+    icon512 = client.get("/icons/icon-512.png")
+    assert icon512.status_code == 200
+    assert icon512.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # Reject path traversal on icon endpoint
+    assert client.get("/icons/..%2Fapp.js").status_code in (400, 404)
+
+    apk = client.get("/downloads/nexus-01.apk")
+    assert apk.status_code == 200
+    assert apk.content[:2] == b"PK"
+    assert "android.package-archive" in apk.headers.get("content-type", "")

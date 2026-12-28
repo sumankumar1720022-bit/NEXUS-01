@@ -1118,8 +1118,8 @@ def run_self_heal_check(actor: str = "NEXUS-HEALER", db_path=None) -> Dict[str, 
                 """
                 UPDATE decisions
                 SET status = 'recovered',
-                    final_summary = CASE WHEN final_summary = '' THEN 'Automatically recovered by NEXUS-01 Self-Healer.' ELSE final_summary END,
-                    updated_at = ?
+                    outcome = CASE WHEN outcome = '' THEN 'Automatically recovered by NEXUS-01 Self-Healer.' ELSE outcome END,
+                    completed_at = ?
                 WHERE id = ?
                 """,
                 (now_iso, row["id"]),
