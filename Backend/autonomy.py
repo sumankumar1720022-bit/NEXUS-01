@@ -25,7 +25,7 @@ except ImportError:
         httpx = None
 
 from Backend.research import build_task_plan, search_web, should_search_web, verify_reply
-from Backend.providers import generate_with_provider, provider_status
+from Backend.providers import generate_with_provider, provider_status, last_provider_error
 
 from Backend.database import (
     DEFAULT_AGENTS,
@@ -1847,7 +1847,7 @@ async def generate_chat_reply(
             "Do not claim multiple external models were consulted unless they actually were. "
             "Do not reveal private chain-of-thought; provide only a concise user-facing approach summary and decision rationale. "
             "Use short sections when useful: Direct answer, Approach, Recommendation, Sources, Uncertainty. "
-            "Use clean Markdown and avoid generic filler."
+            "Use clean Markdown and avoid generic filler. For factual or technical questions, explain key reasoning briefly, distinguish verified facts from assumptions, and never invent sources, tests, tool use, or capabilities. If the request asks for a concrete deliverable, provide the deliverable rather than only advice."
         )
         user_prompt = (
             (f"Recent conversation (use only if needed to understand a follow-up):\n{hist_text}\n\n" if hist_text else "")
