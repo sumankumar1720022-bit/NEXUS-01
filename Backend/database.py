@@ -321,6 +321,38 @@ def init_db(db_path=None) -> None:
             )
         """)
 
+        # Autonomous Goals Queue
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS autonomous_goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'strategy',
+                priority INTEGER NOT NULL DEFAULT 3,
+                status TEXT NOT NULL DEFAULT 'active',
+                progress INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT NOT NULL DEFAULT 'OPERATOR',
+                last_decision_id INTEGER,
+                last_outcome TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+        # Self-Healing Recovery Log
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS healing_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                status TEXT NOT NULL,
+                checks_run INTEGER NOT NULL DEFAULT 0,
+                issues_found INTEGER NOT NULL DEFAULT 0,
+                issues_fixed INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            )
+        """)
+
         # Indexes
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)"
@@ -342,6 +374,12 @@ def init_db(db_path=None) -> None:
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_agent_tokens_hash ON agent_tokens(token_hash)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_autonomous_goals_status ON autonomous_goals(status, priority)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_healing_events_created_at ON healing_events(created_at)"
         )
 
         # Seed default system settings (without overwriting existing state)
@@ -914,6 +952,7 @@ def update_knowledge(
     content,
     category="general",
     db_path=None,
+    allow_admin=False,
 ):
     _validate_positive_int(knowledge_id, "Knowledge ID")
     clean_agent = _validate_text(agent_id, "Agent ID", 60)
@@ -928,28 +967,47 @@ def update_knowledge(
     updated_at = _utc_now()
 
     with get_connection(database_path) as connection:
-        cursor = connection.execute(
-            """
-            UPDATE knowledge
-            SET title = ?,
-                content = ?,
-                category = ?,
-                updated_at = ?
-            WHERE id = ? AND agent_id = ?
-            """,
-            (
-                clean_title,
-                clean_content,
-                clean_category,
-                updated_at,
-                knowledge_id,
-                clean_agent,
-            ),
-        )
+        if allow_admin:
+            cursor = connection.execute(
+                """
+                UPDATE knowledge
+                SET title = ?,
+                    content = ?,
+                    category = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    clean_title,
+                    clean_content,
+                    clean_category,
+                    updated_at,
+                    knowledge_id,
+                ),
+            )
+        else:
+            cursor = connection.execute(
+                """
+                UPDATE knowledge
+                SET title = ?,
+                    content = ?,
+                    category = ?,
+                    updated_at = ?
+                WHERE id = ? AND agent_id = ?
+                """,
+                (
+                    clean_title,
+                    clean_content,
+                    clean_category,
+                    updated_at,
+                    knowledge_id,
+                    clean_agent,
+                ),
+            )
         return cursor.rowcount == 1
 
 
-def delete_knowledge(knowledge_id, agent_id, db_path=None):
+def delete_knowledge(knowledge_id, agent_id, db_path=None, allow_admin=False):
     _validate_positive_int(knowledge_id, "Knowledge ID")
     clean_agent = _validate_text(agent_id, "Agent ID", 60)
 
@@ -958,13 +1016,19 @@ def delete_knowledge(knowledge_id, agent_id, db_path=None):
         return False
 
     with get_connection(database_path) as connection:
-        cursor = connection.execute(
-            """
-            DELETE FROM knowledge
-            WHERE id = ? AND agent_id = ?
-            """,
-            (knowledge_id, clean_agent),
-        )
+        if allow_admin:
+            cursor = connection.execute(
+                "DELETE FROM knowledge WHERE id = ?",
+                (knowledge_id,),
+            )
+        else:
+            cursor = connection.execute(
+                """
+                DELETE FROM knowledge
+                WHERE id = ? AND agent_id = ?
+                """,
+                (knowledge_id, clean_agent),
+            )
         return cursor.rowcount == 1
 
 
@@ -1471,6 +1535,229 @@ def get_ask_history(limit: int = 20, db_path=None) -> List[Dict[str, Any]]:
         return results
 
 
+# ---------------- AUTONOMOUS GOALS ----------------
+
+
+_VALID_GOAL_STATUSES = {"active", "completed", "paused"}
+
+
+def create_goal(
+    title: str,
+    description: str = "",
+    category: str = "strategy",
+    priority: int = 3,
+    created_by: str = "OPERATOR",
+    db_path=None,
+) -> Dict[str, Any]:
+    clean_title = _validate_text(title, "Goal title", 200)
+    clean_desc = description.strip()[:2000] if isinstance(description, str) else ""
+    clean_cat = _validate_text(category or "strategy", "Goal category", 50).lower()
+    clean_actor = _validate_text(created_by or "OPERATOR", "Created by", 60)
+    if isinstance(priority, bool) or not isinstance(priority, int) or not (1 <= priority <= 5):
+        raise ValueError("Goal priority must be an integer between 1 and 5.")
+
+    now = _utc_now()
+    with get_connection(db_path) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO autonomous_goals (
+                title, description, category, priority, status, progress,
+                created_by, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?)
+            """,
+            (clean_title, clean_desc, clean_cat, priority, clean_actor, now, now),
+        )
+        goal_id = cursor.lastrowid
+        row = connection.execute(
+            "SELECT * FROM autonomous_goals WHERE id = ?",
+            (goal_id,),
+        ).fetchone()
+        return dict(row)
+
+
+def get_goals(
+    status: Optional[str] = None,
+    limit: int = 50,
+    db_path=None,
+) -> List[Dict[str, Any]]:
+    _validate_positive_int(limit, "Limit")
+    database_path = _resolve_db_path(db_path)
+    if not database_path.exists():
+        return []
+    with get_connection(database_path) as connection:
+        if status and status.strip().lower() in _VALID_GOAL_STATUSES:
+            rows = connection.execute(
+                """
+                SELECT * FROM autonomous_goals
+                WHERE status = ?
+                ORDER BY priority ASC, id DESC
+                LIMIT ?
+                """,
+                (status.strip().lower(), limit),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT * FROM autonomous_goals
+                ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,
+                         priority ASC, id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_goal_by_id(goal_id: int, db_path=None) -> Optional[Dict[str, Any]]:
+    _validate_positive_int(goal_id, "Goal ID")
+    database_path = _resolve_db_path(db_path)
+    if not database_path.exists():
+        return None
+    with get_connection(database_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM autonomous_goals WHERE id = ?",
+            (goal_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_goal(
+    goal_id: int,
+    status: Optional[str] = None,
+    progress: Optional[int] = None,
+    priority: Optional[int] = None,
+    last_decision_id: Optional[int] = None,
+    last_outcome: Optional[str] = None,
+    db_path=None,
+) -> Optional[Dict[str, Any]]:
+    _validate_positive_int(goal_id, "Goal ID")
+    updates: List[str] = []
+    params: List[Any] = []
+
+    if status is not None:
+        clean_status = status.strip().lower()
+        if clean_status not in _VALID_GOAL_STATUSES:
+            raise ValueError("Goal status must be active, paused, or completed.")
+        updates.append("status = ?")
+        params.append(clean_status)
+        if clean_status == "completed" and progress is None:
+            progress = 100
+
+    if progress is not None:
+        if isinstance(progress, bool) or not isinstance(progress, int):
+            raise ValueError("Goal progress must be an integer between 0 and 100.")
+        clamped = max(0, min(100, progress))
+        updates.append("progress = ?")
+        params.append(clamped)
+        if clamped == 100 and status is None:
+            updates.append("status = ?")
+            params.append("completed")
+
+    if priority is not None:
+        if isinstance(priority, bool) or not isinstance(priority, int) or not (1 <= priority <= 5):
+            raise ValueError("Goal priority must be an integer between 1 and 5.")
+        updates.append("priority = ?")
+        params.append(priority)
+
+    if last_decision_id is not None:
+        updates.append("last_decision_id = ?")
+        params.append(last_decision_id)
+
+    if last_outcome is not None:
+        updates.append("last_outcome = ?")
+        params.append(str(last_outcome).strip()[:1000])
+
+    if not updates:
+        return get_goal_by_id(goal_id, db_path=db_path)
+
+    updates.append("updated_at = ?")
+    params.append(_utc_now())
+    params.append(goal_id)
+
+    with get_connection(db_path) as connection:
+        cursor = connection.execute(
+            f"UPDATE autonomous_goals SET {', '.join(updates)} WHERE id = ?",
+            tuple(params),
+        )
+        if cursor.rowcount != 1:
+            return None
+        row = connection.execute(
+            "SELECT * FROM autonomous_goals WHERE id = ?",
+            (goal_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def delete_goal(goal_id: int, db_path=None) -> bool:
+    _validate_positive_int(goal_id, "Goal ID")
+    database_path = _resolve_db_path(db_path)
+    if not database_path.exists():
+        return False
+    with get_connection(database_path) as connection:
+        cursor = connection.execute(
+            "DELETE FROM autonomous_goals WHERE id = ?",
+            (goal_id,),
+        )
+        return cursor.rowcount == 1
+
+
+# ---------------- SELF-HEALING EVENTS ----------------
+
+
+def record_healing_event(
+    status: str,
+    checks_run: int,
+    issues_found: int,
+    issues_fixed: int,
+    summary: str,
+    details: Optional[Dict[str, Any]] = None,
+    db_path=None,
+) -> int:
+    now = _utc_now()
+    with get_connection(db_path) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO healing_events (
+                status, checks_run, issues_found, issues_fixed,
+                summary, details_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(status or "healthy")[:30],
+                int(checks_run),
+                int(issues_found),
+                int(issues_fixed),
+                str(summary or "")[:1000],
+                json.dumps(details or {}, ensure_ascii=False),
+                now,
+            ),
+        )
+        return cursor.lastrowid
+
+
+def get_healing_events(limit: int = 20, db_path=None) -> List[Dict[str, Any]]:
+    _validate_positive_int(limit, "Limit")
+    database_path = _resolve_db_path(db_path)
+    if not database_path.exists():
+        return []
+    with get_connection(database_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM healing_events ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["details"] = json.loads(item.pop("details_json", "{}") or "{}")
+            except json.JSONDecodeError:
+                item["details"] = {}
+            results.append(item)
+        return results
+
+
 # ---------------- AGGREGATE DATA SNAPSHOT ----------------
 
 
@@ -1487,6 +1774,8 @@ def get_all_counts(db_path=None) -> Dict[str, int]:
             "evolutions": 0,
             "questions": 0,
             "audit_events": 0,
+            "goals": 0,
+            "healing_events": 0,
         }
     with get_connection(database_path) as connection:
         def _count(table: str) -> int:
@@ -1502,4 +1791,6 @@ def get_all_counts(db_path=None) -> Dict[str, int]:
             "evolutions": _count("evolution_log"),
             "questions": _count("ask_history"),
             "audit_events": _count("audit_log"),
+            "goals": _count("autonomous_goals"),
+            "healing_events": _count("healing_events"),
         }

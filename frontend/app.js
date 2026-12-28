@@ -188,6 +188,8 @@
     await Promise.allSettled([
       loadAgents(),
       loadEvolution(),
+      loadGoals(),
+      loadHealingEvents(),
       refreshViewData(state.activeView),
     ]);
   }
@@ -196,7 +198,7 @@
     if (!state.identity) return;
     try {
       if (viewName === "overview") {
-        await Promise.all([loadAgents(), loadEvolution()]);
+        await Promise.all([loadAgents(), loadEvolution(), loadGoals(), loadHealingEvents()]);
       } else if (viewName === "ask") {
         await loadAskHistory();
       } else if (viewName === "room") {
@@ -413,7 +415,7 @@
     if (msg.type === "system_shutdown") {
       div.className = "chat-msg shutdown";
       div.textContent = msg.text;
-    } else if (msg.type === "system" || msg.type === "evolution" || msg.type === "decision_completed" || msg.type === "decision_turn" || msg.type === "ask_discussion") {
+    } else if (msg.type === "system" || msg.type === "evolution" || msg.type === "decision_completed" || msg.type === "decision_turn" || msg.type === "ask_discussion" || msg.type === "self_heal" || msg.type === "full_cycle") {
       div.className = "chat-msg system";
       div.innerHTML = `<div class="chat-msg-head"><strong>${escapeHtml(msg.agent_id || msg.type)}</strong><span>${escapeHtml(msg.type)}</span></div><div>${escapeHtml(msg.text)}</div>`;
     } else {
@@ -822,6 +824,63 @@
 
     // Overview actions
     $("refreshAllBtn").addEventListener("click", refreshAll);
+    $("quickCycleBtn").addEventListener("click", async () => {
+      if (!state.identity) return requireAuthModal();
+      const btn = $("quickCycleBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/autonomy/cycle", {
+          method: "POST",
+          body: JSON.stringify({ force_evolve: false }),
+        });
+        toast(
+          `Full AI Cycle complete: Goal #${res.goal.id} (${res.goal.progress}%), Health=${res.healing.status}`,
+          "success"
+        );
+        await refreshAll();
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("selfHealBtn").addEventListener("click", async () => {
+      if (!state.identity) return requireAuthModal();
+      const btn = $("selfHealBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/system/self-heal", { method: "POST" });
+        toast(res.summary, res.issues_found ? "warning" : "success");
+        await loadHealingEvents();
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("goalForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!state.identity) return requireAuthModal();
+      const title = $("goalTitleInput").value.trim();
+      if (!title) return;
+      try {
+        await api("/goals", {
+          method: "POST",
+          body: JSON.stringify({
+            title,
+            priority: Number($("goalPriorityInput").value) || 2,
+          }),
+        });
+        $("goalTitleInput").value = "";
+        toast("Autonomous goal added.", "success");
+        await Promise.all([loadGoals(), loadSystemStatus()]);
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
     $("quickDecisionBtn").addEventListener("click", async () => {
       if (!state.identity) return requireAuthModal();
       try {
@@ -1081,8 +1140,93 @@
     $("refreshAuditBtn").addEventListener("click", loadAuditLogs);
   }
 
+  async function loadGoals() {
+    const res = await api("/goals?limit=20");
+    const goals = res.goals || [];
+    const activeCount = goals.filter((g) => g.status === "active").length;
+    $("goalsCountBadge").textContent = `${activeCount} active`;
+    const list = $("goalsList");
+    if (!goals.length) {
+      list.innerHTML = '<div class="empty-state">No goals yet. Add one above or click "Run Full AI Cycle" to auto-propose a goal.</div>';
+      return;
+    }
+    list.innerHTML = goals.map((g) => `
+      <div class="item-row">
+        <div class="item-row-head">
+          <span class="item-title">${escapeHtml(g.title)}</span>
+          <div class="inline-actions">
+            <span class="badge badge-${g.status === "completed" ? "active" : g.status === "paused" ? "warning" : "info"}">P${escapeHtml(g.priority)} · ${escapeHtml(g.status)} · ${escapeHtml(g.progress)}%</span>
+            ${g.status !== "completed" ? `<button class="btn btn-sm btn-emerald goal-complete-btn" data-id="${escapeHtml(g.id)}" type="button">Done</button>` : ""}
+            <button class="btn btn-sm btn-danger goal-delete-btn" data-id="${escapeHtml(g.id)}" type="button">Del</button>
+          </div>
+        </div>
+        ${g.last_outcome ? `<div class="item-meta">${escapeHtml(g.last_outcome)}</div>` : ""}
+      </div>
+    `).join("");
+
+    list.querySelectorAll(".goal-complete-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/goals/${btn.dataset.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: "completed", progress: 100 }),
+          });
+          toast("Goal marked completed.", "success");
+          loadGoals();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+    list.querySelectorAll(".goal-delete-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/goals/${btn.dataset.id}`, { method: "DELETE" });
+          toast("Goal deleted.", "success");
+          loadGoals();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+  }
+
+  async function loadHealingEvents() {
+    const res = await api("/system/healing?limit=8");
+    const events = res.events || [];
+    const badge = $("healingStatusBadge");
+    const list = $("healingEventsList");
+    if (!events.length) {
+      badge.textContent = "Ready";
+      badge.className = "badge badge-active";
+      list.innerHTML = '<div class="empty-state">Click "Self-Heal Check" to run DB integrity, stuck-decision recovery, and agent-weight diagnostics.</div>';
+      return;
+    }
+    const latest = events[0];
+    badge.textContent = latest.status.toUpperCase();
+    badge.className = latest.status === "healthy" || latest.status === "healed" ? "badge badge-active" : "badge badge-warning";
+    list.innerHTML = events.map((ev) => `
+      <div class="item-row">
+        <div class="item-row-head">
+          <span class="item-title">${escapeHtml(ev.status.toUpperCase())} · ${escapeHtml(ev.checks_run)} checks</span>
+          <span class="item-meta">${fmtTime(ev.created_at)}</span>
+        </div>
+        <p class="item-body">${escapeHtml(ev.summary)}</p>
+      </div>
+    `).join("");
+  }
+
+  function registerServiceWorker() {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {
+        // Non-fatal in non-HTTPS or restricted WebView contexts
+      });
+    }
+  }
+
   async function init() {
     bindEvents();
+    registerServiceWorker();
     await loadSystemStatus();
     const authed = await verifyIdentity();
     if (authed) {

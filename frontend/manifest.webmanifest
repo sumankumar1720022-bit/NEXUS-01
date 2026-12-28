@@ -1,0 +1,26 @@
+{
+  "name": "NEXUS-01 Autonomous AI Council",
+  "short_name": "NEXUS-01",
+  "description": "Autonomous AI-to-AI decision engine, self-healing monitor, self-evolution lab, thought inspector, and emergency kill-code command console.",
+  "start_url": "/ui",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#070d16",
+  "theme_color": "#0a121e",
+  "categories": ["productivity", "utilities", "developer"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

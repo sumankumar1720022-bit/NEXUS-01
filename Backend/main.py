@@ -43,13 +43,17 @@ from Backend.autonomy import (
     detect_available_external_provider,
     evolve_system,
     run_decision_cycle,
+    run_full_ai_cycle,
+    run_self_heal_check,
 )
 from Backend.database import (
     PROJECT_ROOT,
     add_discussion_reply,
     create_agent_token_record,
     create_discussion,
+    create_goal,
     delete_discussion,
+    delete_goal,
     delete_knowledge,
     get_agent_by_id,
     get_agents,
@@ -62,6 +66,9 @@ from Backend.database import (
     get_discussion_replies,
     get_discussions,
     get_evolution_history,
+    get_goal_by_id,
+    get_goals,
+    get_healing_events,
     get_knowledge_by_id,
     get_knowledge_items,
     get_recent_messages,
@@ -81,6 +88,7 @@ from Backend.database import (
     set_agent_status,
     set_system_settings,
     update_discussion_status,
+    update_goal,
     update_knowledge,
     upsert_agent,
 )
@@ -380,6 +388,23 @@ class TokenCreateRequest(BaseModel):
     label: str = Field(default="api-token", min_length=1, max_length=60)
 
 
+class GoalCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    category: str = Field(default="strategy", min_length=1, max_length=50)
+    priority: int = Field(default=3, ge=1, le=5)
+
+
+class GoalUpdate(BaseModel):
+    status: Optional[str] = Field(default=None, max_length=20)
+    progress: Optional[int] = Field(default=None, ge=0, le=100)
+    priority: Optional[int] = Field(default=None, ge=1, le=5)
+
+
+class FullCycleRequest(BaseModel):
+    force_evolve: bool = Field(default=False)
+
+
 # ---------------- AUTH DEPENDENCIES ----------------
 
 
@@ -450,8 +475,55 @@ async def redirect_app():
     return RedirectResponse(url="/ui")
 
 
+@app.get("/manifest.webmanifest", include_in_schema=False)
+@app.get("/manifest.json", include_in_schema=False)
+async def serve_manifest():
+    manifest_file = FRONTEND_DIR / "manifest.webmanifest"
+    if not manifest_file.exists():
+        raise HTTPException(404, "Web app manifest not found.")
+    return FileResponse(str(manifest_file), media_type="application/manifest+json")
+
+
+@app.get("/sw.js", include_in_schema=False)
+async def serve_service_worker():
+    sw_file = FRONTEND_DIR / "sw.js"
+    if not sw_file.exists():
+        raise HTTPException(404, "Service worker not found.")
+    return FileResponse(
+        str(sw_file),
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/"},
+    )
+
+
+@app.get("/icons/{filename}", include_in_schema=False)
+async def serve_icon(filename: str):
+    if "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(400, "Invalid icon filename.")
+    icon_file = (FRONTEND_DIR / "icons" / filename).resolve()
+    icons_root = (FRONTEND_DIR / "icons").resolve()
+    if icons_root not in icon_file.parents or not icon_file.exists():
+        raise HTTPException(404, "Icon not found.")
+    return FileResponse(str(icon_file), media_type="image/png")
+
+
+@app.get("/downloads/nexus-01.apk", include_in_schema=False)
+async def download_android_apk():
+    apk_file = PROJECT_ROOT / "android" / "dist" / "NEXUS-01.apk"
+    if not apk_file.exists():
+        raise HTTPException(404, "Android APK has not been built yet.")
+    return FileResponse(
+        str(apk_file),
+        media_type="application/vnd.android.package-archive",
+        filename="NEXUS-01.apk",
+    )
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
+    icon_file = FRONTEND_DIR / "icons" / "icon-192.png"
+    if icon_file.exists():
+        return FileResponse(str(icon_file), media_type="image/png")
     from fastapi.responses import Response
     return Response(status_code=204)
 
@@ -836,8 +908,10 @@ async def read_knowledge(
 async def edit_knowledge(
     knowledge_id: int,
     item: KnowledgeUpdate,
-    agent_id: str = Depends(get_authenticated_agent),
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
 ):
+    agent_id = identity["agent_id"]
+    is_admin = bool(identity.get("is_admin"))
     _ensure_system_active()
     _check_write_rate_limit(agent_id)
 
@@ -855,7 +929,7 @@ async def edit_knowledge(
         existing_item = get_knowledge_by_id(knowledge_id)
         if existing_item is None:
             raise HTTPException(404, "Knowledge item not found.")
-        if existing_item["agent_id"] != agent_id:
+        if not is_admin and existing_item["agent_id"] != agent_id:
             raise HTTPException(403, "You can only update your own knowledge.")
 
         updated = update_knowledge(
@@ -864,6 +938,7 @@ async def edit_knowledge(
             title=title,
             content=content,
             category=category,
+            allow_admin=is_admin,
         )
         if not updated:
             raise HTTPException(404, "Knowledge item not found.")
@@ -882,8 +957,10 @@ async def edit_knowledge(
 @app.delete("/knowledge/{knowledge_id}")
 async def remove_knowledge(
     knowledge_id: int,
-    agent_id: str = Depends(get_authenticated_agent),
+    identity: Dict[str, Any] = Depends(get_authenticated_identity),
 ):
+    agent_id = identity["agent_id"]
+    is_admin = bool(identity.get("is_admin"))
     _ensure_system_active()
     _check_write_rate_limit(agent_id)
 
@@ -894,10 +971,14 @@ async def remove_knowledge(
         existing_item = get_knowledge_by_id(knowledge_id)
         if existing_item is None:
             raise HTTPException(404, "Knowledge item not found.")
-        if existing_item["agent_id"] != agent_id:
+        if not is_admin and existing_item["agent_id"] != agent_id:
             raise HTTPException(403, "You can only delete your own knowledge.")
 
-        deleted = delete_knowledge(knowledge_id=knowledge_id, agent_id=agent_id)
+        deleted = delete_knowledge(
+            knowledge_id=knowledge_id,
+            agent_id=agent_id,
+            allow_admin=is_admin,
+        )
         if not deleted:
             raise HTTPException(404, "Knowledge item not found.")
     except HTTPException:
@@ -1272,6 +1353,132 @@ async def update_autonomy_config(
     return await system_status()
 
 
+@app.post("/autonomy/cycle", status_code=201)
+async def trigger_full_ai_cycle(
+    payload: FullCycleRequest = FullCycleRequest(),
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    _ensure_system_active()
+    _check_write_rate_limit(agent_id)
+    async with _autonomy_lock:
+        try:
+            return await run_full_ai_cycle(
+                initiated_by=agent_id,
+                force_evolve=payload.force_evolve,
+                broadcast_fn=broadcast_event,
+            )
+        except RuntimeError as err:
+            raise HTTPException(503, str(err))
+        except (ValueError, sqlite3.Error, OSError):
+            raise HTTPException(500, "Full autonomous AI cycle failed.")
+
+
+# ---------------- SELF-HEALING DIAGNOSTICS ----------------
+
+
+@app.get("/system/healing")
+async def list_healing_events_api(
+    limit: int = Query(default=20, ge=1, le=50),
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    events = get_healing_events(limit=limit)
+    return {"requested_by": agent_id, "count": len(events), "events": events}
+
+
+@app.post("/system/self-heal")
+async def trigger_self_heal_api(
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    _ensure_system_active()
+    _check_write_rate_limit(agent_id)
+    try:
+        report = run_self_heal_check(actor=agent_id)
+    except (sqlite3.Error, OSError, ValueError):
+        raise HTTPException(500, "Self-healing diagnostics failed.")
+    await broadcast_event({
+        "type": "self_heal",
+        "status": report["status"],
+        "issues_found": report["issues_found"],
+        "issues_fixed": report["issues_fixed"],
+        "text": report["summary"],
+    })
+    return report
+
+
+# ---------------- AUTONOMOUS GOALS ----------------
+
+
+@app.get("/goals")
+async def list_goals_api(
+    status: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    items = get_goals(status=status, limit=limit)
+    return {"requested_by": agent_id, "count": len(items), "goals": items}
+
+
+@app.post("/goals", status_code=201)
+async def create_goal_api(
+    payload: GoalCreate,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    _ensure_system_active()
+    _check_write_rate_limit(agent_id)
+    try:
+        goal = create_goal(
+            title=payload.title,
+            description=payload.description,
+            category=payload.category,
+            priority=payload.priority,
+            created_by=agent_id,
+        )
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    record_audit_event("goal_created", agent_id, f"Created goal #{goal['id']}: {goal['title'][:80]}")
+    return {"goal": goal}
+
+
+@app.patch("/goals/{goal_id}")
+async def update_goal_api(
+    goal_id: int,
+    payload: GoalUpdate,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    _ensure_system_active()
+    if goal_id < 1:
+        raise HTTPException(422, "Goal ID must be positive.")
+    if get_goal_by_id(goal_id) is None:
+        raise HTTPException(404, "Goal not found.")
+    try:
+        updated = update_goal(
+            goal_id=goal_id,
+            status=payload.status,
+            progress=payload.progress,
+            priority=payload.priority,
+        )
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    if updated is None:
+        raise HTTPException(404, "Goal not found.")
+    record_audit_event("goal_updated", agent_id, f"Updated goal #{goal_id} -> {updated['status']} ({updated['progress']}%)")
+    return {"goal": updated}
+
+
+@app.delete("/goals/{goal_id}")
+async def delete_goal_api(
+    goal_id: int,
+    agent_id: str = Depends(get_authenticated_agent),
+):
+    _ensure_system_active()
+    if goal_id < 1:
+        raise HTTPException(422, "Goal ID must be positive.")
+    if not delete_goal(goal_id):
+        raise HTTPException(404, "Goal not found.")
+    record_audit_event("goal_deleted", agent_id, f"Deleted goal #{goal_id}.")
+    return {"message": "Goal deleted.", "goal_id": goal_id}
+
+
 # ---------------- COUNCIL AGENTS & TOKENS ----------------
 
 
@@ -1578,7 +1785,7 @@ async def agent_room(websocket: WebSocket):
                 continue
 
             try:
-                save_message(
+                msg_id = save_message(
                     agent_id=authenticated_id,
                     content=message,
                 )
@@ -1594,6 +1801,7 @@ async def agent_room(websocket: WebSocket):
 
             outgoing = {
                 "type": "agent_message",
+                "id": msg_id,
                 "agent_id": authenticated_id,
                 "text": message,
             }

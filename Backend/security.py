@@ -155,16 +155,17 @@ def get_configured_kill_code_hash() -> Optional[str]:
 
 
 def verify_kill_code(supplied_code: str, stored_hash: Optional[str]) -> bool:
-    """Verify supplied kill code against configured env or DB-stored hash."""
+    """Verify supplied kill code against DB-stored hash (if rotated) or env config."""
     if not isinstance(supplied_code, str) or not supplied_code.strip():
         return False
     code = supplied_code.strip()
 
-    # Check explicitly passed hash first (e.g. DB override)
-    if stored_hash and verify_secret(code, stored_hash):
-        return True
+    # Once a rotated kill code hash is stored in the database, it supersedes
+    # any initial environment kill code so old codes cannot stay valid.
+    if stored_hash:
+        return verify_secret(code, stored_hash)
 
-    # Also allow env-configured kill code as fallback emergency authority
+    # Otherwise fall back to env-configured kill code hash or plaintext
     env_hash = os.getenv("NEXUS_KILL_CODE_HASH", "").strip()
     if env_hash and verify_secret(code, env_hash):
         return True
@@ -243,16 +244,21 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         response.headers.setdefault("X-XSS-Protection", "0")
-        # Allow inline-free local assets plus Google Fonts for the UI
-        if request.url.path.startswith("/ui") or request.url.path.startswith("/static"):
+        # Allow inline-free local assets, service worker, manifest, and Google Fonts for the UI
+        path = request.url.path
+        if path.startswith("/ui") or path.startswith("/static"):
             response.headers.setdefault(
                 "Content-Security-Policy",
                 "default-src 'self'; "
                 "script-src 'self'; "
+                "worker-src 'self'; "
+                "manifest-src 'self'; "
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                 "font-src 'self' https://fonts.gstatic.com data:; "
                 "img-src 'self' data:; "
                 "connect-src 'self' ws: wss:;",
             )
             response.headers.setdefault("Cache-Control", "no-store")
+        elif path in ("/sw.js", "/manifest.webmanifest", "/manifest.json"):
+            response.headers.setdefault("Cache-Control", "no-cache")
         return response

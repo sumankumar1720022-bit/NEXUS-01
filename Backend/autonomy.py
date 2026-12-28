@@ -19,29 +19,36 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import httpx2 as httpx
 
 from Backend.database import (
+    DEFAULT_AGENTS,
+    DEFAULT_SYSTEM_SETTINGS,
     add_decision_turn,
     add_discussion_reply,
     create_decision_record,
     create_discussion,
+    create_goal,
     finalize_decision_record,
     get_agents,
     get_all_counts,
+    get_connection,
     get_decisions,
     get_discussion_replies,
     get_discussions,
     get_evolution_history,
+    get_goals,
     get_knowledge_items,
     get_recent_messages,
     get_system_setting,
     get_system_state_map,
     is_system_killed,
     record_audit_event,
+    record_healing_event,
     save_ask_record,
     save_evolution_record,
     save_knowledge,
     save_message,
     set_system_settings,
     update_agent_evolution_stats,
+    update_goal,
 )
 
 # Stopwords for lightweight English + Hinglish relevance scoring
@@ -55,6 +62,13 @@ _STOPWORDS = {
     "se", "ka", "ki", "ke", "ho", "tha", "thi", "par", "nahi", "ye", "wo",
 }
 
+_HINGLISH_MARKERS = {
+    "kya", "hai", "hain", "kaise", "kaisa", "kyu", "kyun", "soch", "rahe",
+    "raha", "rahi", "log", "sab", "mera", "mujhe", "hum", "humein", "aap",
+    "batao", "bataye", "karo", "karna", "chahiye", "bare", "baare", "suraksha",
+    "kaun", "acha", "accha", "behtar", "thik", "theek", "abhi", "aage",
+}
+
 _AUTONOMOUS_TOPIC_BANK = [
     ("Improving Knowledge Verification Across Agents", "security", "Establish how agents validate shared claims and flag low-confidence assertions before consensus."),
     ("Optimizing Multi-Agent Turn Allocation", "strategy", "Evaluate how debate turns and consensus weights should adapt to evidence quality and response clarity."),
@@ -64,13 +78,24 @@ _AUTONOMOUS_TOPIC_BANK = [
     ("Handling Disagreement and Escalating Uncertain Decisions", "governance", "Determine when split votes should trigger revision rounds or human operator review."),
 ]
 
-_RISK_TERMS = {"risk", "security", "attack", "leak", "kill", "unsafe", "bug", "error", "danger", "hack", "secret", "breach", "danger", "खतरा", "सुरक्षा", "बग"}
-_GROWTH_TERMS = {"improve", "evolve", "grow", "fast", "scale", "build", "create", "better", "new", "optimize", "learn", "विकास", "बेहतर", "नया"}
-_COLLAB_TERMS = {"team", "discuss", "agree", "consensus", "share", "community", "help", "people", "agent", "think", "सोच", "चर्चा", "लोग", "मदद"}
+_RISK_TERMS = {"risk", "security", "attack", "leak", "kill", "unsafe", "bug", "error", "danger", "hack", "secret", "breach", "suraksha", "khatra", "खतरा", "सुरक्षा", "बग"}
+_GROWTH_TERMS = {"improve", "evolve", "grow", "fast", "scale", "build", "create", "better", "new", "optimize", "learn", "behtar", "vikas", "naya", "विकास", "बेहतर", "नया"}
+_COLLAB_TERMS = {"team", "discuss", "agree", "consensus", "share", "community", "help", "people", "agent", "think", "soch", "log", "charcha", "madad", "सोच", "चर्चा", "लोग", "मदद"}
 
 
 def _contains_devanagari(text: str) -> bool:
     return any("\u0900" <= ch <= "\u097f" for ch in text)
+
+
+def _detect_language(text: str) -> str:
+    """Detect whether text is Hindi (Devanagari), Hinglish, or English."""
+    if _contains_devanagari(text):
+        return "hi"
+    raw_words = set(re.findall(r"[a-zA-Z]{2,}", (text or "").lower()))
+    hits = raw_words & _HINGLISH_MARKERS
+    if len(hits) >= 2 or (len(hits) == 1 and any(w in {"suraksha", "batao", "chahiye", "soch", "kaisa", "kaise", "kyun"} for w in hits)):
+        return "hinglish"
+    return "en"
 
 
 def _tokenize(text: str) -> List[str]:
@@ -819,7 +844,9 @@ def ask_council(
     if len(clean_q) > 1500:
         raise ValueError("Question cannot exceed 1500 characters.")
 
-    is_hindi = _contains_devanagari(clean_q)
+    lang = _detect_language(clean_q)
+    is_hindi = lang == "hi"
+    is_hinglish = lang == "hinglish"
     sources, meta = retrieve_relevant_context(clean_q, max_sources=8, db_path=db_path)
     agents = get_agents(include_inactive=False, db_path=db_path)
     counts = meta["counts"]
@@ -850,32 +877,36 @@ def ask_council(
 
         if agent["agent_id"] == "CLAUDE-01" or (has_risk and caution >= 0.75):
             stance = "cautious"
-            thought = (
-                f"सुरक्षा और जोखिम के नज़रिये से पहले साक्ष्य ({src_hint}) की पुष्टि ज़रूरी है। किल-कोड व ऑडिट लॉग सक्रिय रखें।"
-                if is_hindi else
-                f"From a safety & audit perspective, validate evidence ({src_hint}) and verify safeguards before acting."
-            )
+            if is_hindi:
+                thought = f"सुरक्षा और जोखिम के नज़रिये से पहले साक्ष्य ({src_hint}) की पुष्टि ज़रूरी है। किल-कोड व ऑडिट लॉग सक्रिय रखें।"
+            elif is_hinglish:
+                thought = f"Suraksha aur risk ke hisaab se pehle evidence ({src_hint}) verify karna zaroori hai. Kill Code aur audit log active rakhein."
+            else:
+                thought = f"From a safety & audit perspective, validate evidence ({src_hint}) and verify safeguards before acting."
         elif agent["agent_id"] == "GEMINI-01":
             stance = "analytical"
-            thought = (
-                f"डेटाबेस में उपलब्ध {counts['messages']} मैसेज, {counts['knowledge']} नॉलेज और {counts['decisions']} निर्णयों के आधार पर मुख्य पैटर्न {src_hint} से जुड़ा है।"
-                if is_hindi else
-                f"Synthesizing {counts['messages']} messages, {counts['knowledge']} knowledge notes, and {counts['decisions']} decisions points most strongly to {src_hint}."
-            )
+            if is_hindi:
+                thought = f"डेटाबेस में उपलब्ध {counts['messages']} मैसेज, {counts['knowledge']} नॉलेज और {counts['decisions']} निर्णयों के आधार पर मुख्य पैटर्न {src_hint} से जुड़ा है।"
+            elif is_hinglish:
+                thought = f"Database ke {counts['messages']} messages, {counts['knowledge']} knowledge items aur {counts['decisions']} decisions ke data ke hisaab se main pattern {src_hint} se juda hai."
+            else:
+                thought = f"Synthesizing {counts['messages']} messages, {counts['knowledge']} knowledge notes, and {counts['decisions']} decisions points most strongly to {src_hint}."
         elif agent["agent_id"] == "CHATGPT-01" or (has_growth and creativity >= 0.72):
             stance = "supportive"
-            thought = (
-                f"व्यावहारिक रणनीति के तौर पर इसे छोटे चरणों में लागू कर के परिणाम ट्रैक करना सही रहेगा ({src_hint})।"
-                if is_hindi else
-                f"Practically, we should turn this into an actionable hypothesis, run a council debate, and measure results ({src_hint})."
-            )
+            if is_hindi:
+                thought = f"व्यावहारिक रणनीति के तौर पर इसे छोटे चरणों में लागू कर के परिणाम ट्रैक करना सही रहेगा ({src_hint})।"
+            elif is_hinglish:
+                thought = f"Practical approach ye hai ki isko chhote steps mein test karke result track karein aur council debate chalayein ({src_hint})."
+            else:
+                thought = f"Practically, we should turn this into an actionable hypothesis, run a council debate, and measure results ({src_hint})."
         else:
             stance = "balanced"
-            thought = (
-                f"Gen {gen} के अनुभव और {counts['evolutions']} इवोल्यूशन साइकिल के अनुसार संतुलित सहमति ({src_hint}) सबसे स्थिर रास्ता है।"
-                if is_hindi else
-                f"Guided by Generation {gen} ({counts['evolutions']} evolutions), balanced consensus grounded in {src_hint} is the most reliable path."
-            )
+            if is_hindi:
+                thought = f"Gen {gen} के अनुभव और {counts['evolutions']} इवोल्यूशन साइकिल के अनुसार संतुलित सहमति ({src_hint}) सबसे स्थिर रास्ता है।"
+            elif is_hinglish:
+                thought = f"Generation {gen} ({counts['evolutions']} evolutions) ke experience ke mutabik balanced consensus ({src_hint}) sabse stable raasta hai."
+            else:
+                thought = f"Guided by Generation {gen} ({counts['evolutions']} evolutions), balanced consensus grounded in {src_hint} is the most reliable path."
 
         stances[stance] += 1
         agent_thoughts.append({
@@ -904,6 +935,13 @@ def ask_council(
                 f"सबसे संबंधित जानकारी यहाँ मिली — {top_titles}। "
                 f"काउंसिल की औसत सहमति {int(consensus_score * 100)}% है और {len(agents)} एजेंट्स अपने दृष्टिकोण नीचे दिखा रहे हैं।"
             )
+        elif is_hinglish:
+            direct_answer = (
+                f"Available data ({counts['knowledge']} knowledge, {counts['discussions']} discussions, "
+                f"{counts['messages']} messages, {counts['decisions']} decisions) ke analysis ke hisaab se "
+                f"sabse relevant records ye hain: {top_titles}. "
+                f"Council consensus {int(consensus_score * 100)}% hai aur neeche sabhi {len(agents)} agents ki soch dikhai gayi hai."
+            )
         else:
             direct_answer = (
                 f"Based on {counts['knowledge']} knowledge entries, {counts['discussions']} discussions, "
@@ -916,6 +954,11 @@ def ask_council(
             direct_answer = (
                 "अभी डेटाबेस में इस विषय से सीधा जुड़ा पर्याप्त डेटा नहीं है। "
                 "आप लाइव रूम में मैसेज भेजकर या नॉलेज जोड़कर काउंसिल को नया डेटा दे सकते हैं।"
+            )
+        elif is_hinglish:
+            direct_answer = (
+                "Abhi database mein is topic se juda sufficient data nahi hai. "
+                "Aap Live Room mein message bhej kar ya Knowledge add karke council ko naya data de sakte hain."
             )
         else:
             direct_answer = (
@@ -962,6 +1005,7 @@ def ask_council(
     return {
         "ask_id": ask_id,
         "question": clean_q,
+        "language": lang,
         "direct_answer": direct_answer,
         "consensus_score": consensus_score,
         "generation": gen,
@@ -971,4 +1015,268 @@ def ask_council(
         "sources": sources,
         "open_disagreements": open_disagreements,
         "discussion_id": discussion_id,
+    }
+
+
+# ---------------- SELF-HEALING DIAGNOSTICS & RECOVERY ----------------
+
+
+def run_self_heal_check(actor: str = "NEXUS-HEALER", db_path=None) -> Dict[str, Any]:
+    """Run automated health diagnostics and safely repair recoverable DB/state anomalies."""
+    import json as _json
+    from datetime import datetime, timezone
+
+    checks_run = 0
+    issues: List[str] = []
+    fixes: List[str] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_connection(db_path) as connection:
+        # 1. SQLite integrity check
+        checks_run += 1
+        integrity_row = connection.execute("PRAGMA integrity_check").fetchone()
+        integrity_ok = bool(integrity_row and str(integrity_row[0]).lower() == "ok")
+        if not integrity_ok:
+            issues.append(f"SQLite integrity check warning: {integrity_row[0] if integrity_row else 'unknown'}")
+
+        # 2. Missing default system settings
+        checks_run += 1
+        existing_keys = {
+            r["key"] for r in connection.execute("SELECT key FROM system_state").fetchall()
+        }
+        for key, default_val in DEFAULT_SYSTEM_SETTINGS.items():
+            if key not in existing_keys:
+                issues.append(f"Missing system_state key '{key}'")
+                connection.execute(
+                    "INSERT OR IGNORE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    (key, default_val, now_iso),
+                )
+                fixes.append(f"Restored default system setting '{key}'")
+
+        # 3. Missing core council agents
+        checks_run += 1
+        existing_agents = {
+            r["agent_id"] for r in connection.execute("SELECT agent_id FROM agents").fetchall()
+        }
+        for agent in DEFAULT_AGENTS:
+            if agent["agent_id"] not in existing_agents:
+                issues.append(f"Missing default agent '{agent['agent_id']}'")
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO agents (
+                        agent_id, display_name, provider, model, role, persona,
+                        status, generation, fitness_score, decision_weight,
+                        traits_json, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'active', 1, 0.70, 1.00, ?, ?, ?)
+                    """,
+                    (
+                        agent["agent_id"],
+                        agent["display_name"],
+                        agent["provider"],
+                        agent["model"],
+                        agent["role"],
+                        agent["persona"],
+                        _json.dumps(agent["traits"]),
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+                fixes.append(f"Restored default council agent '{agent['agent_id']}'")
+
+        # 4. Clamp drifted agent fitness_score and decision_weight into safe bounds
+        checks_run += 1
+        bad_agents = connection.execute(
+            """
+            SELECT agent_id, fitness_score, decision_weight
+            FROM agents
+            WHERE fitness_score < 0.1 OR fitness_score > 1.0
+               OR decision_weight < 0.3 OR decision_weight > 2.5
+               OR fitness_score IS NULL OR decision_weight IS NULL
+            """
+        ).fetchall()
+        for row in bad_agents:
+            raw_fit = row["fitness_score"]
+            raw_wt = row["decision_weight"]
+            safe_fit = 0.70 if raw_fit is None else round(max(0.1, min(1.0, float(raw_fit))), 4)
+            safe_wt = 1.00 if raw_wt is None else round(max(0.3, min(2.5, float(raw_wt))), 4)
+            issues.append(f"Agent {row['agent_id']} stats out of range (fitness={raw_fit}, weight={raw_wt})")
+            connection.execute(
+                "UPDATE agents SET fitness_score = ?, decision_weight = ?, updated_at = ? WHERE agent_id = ?",
+                (safe_fit, safe_wt, now_iso, row["agent_id"]),
+            )
+            fixes.append(f"Clamped {row['agent_id']} to fitness={safe_fit}, weight={safe_wt}")
+
+        # 5. Recover stuck/incomplete decisions left in 'deliberating' state
+        checks_run += 1
+        stuck_rows = connection.execute(
+            "SELECT id, topic FROM decisions WHERE status = 'deliberating'"
+        ).fetchall()
+        for row in stuck_rows:
+            issues.append(f"Stuck decision #{row['id']} found in 'deliberating' state")
+            connection.execute(
+                """
+                UPDATE decisions
+                SET status = 'recovered',
+                    final_summary = CASE WHEN final_summary = '' THEN 'Automatically recovered by NEXUS-01 Self-Healer.' ELSE final_summary END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (now_iso, row["id"]),
+            )
+            fixes.append(f"Marked stuck decision #{row['id']} as 'recovered'")
+
+        # 6. Clean orphaned decision_turns whose parent decision no longer exists
+        checks_run += 1
+        orphan_cursor = connection.execute(
+            "DELETE FROM decision_turns WHERE decision_id NOT IN (SELECT id FROM decisions)"
+        )
+        if orphan_cursor.rowcount and orphan_cursor.rowcount > 0:
+            issues.append(f"Found {orphan_cursor.rowcount} orphaned decision_turns")
+            fixes.append(f"Removed {orphan_cursor.rowcount} orphaned decision_turns")
+
+        # 7. Ensure numeric autonomy settings are valid integers
+        checks_run += 1
+        numeric_bounds = {
+            "auto_interval_seconds": (15, 3600, 45),
+            "evolve_every_cycles": (1, 20, 3),
+            "max_debate_turns": (2, 8, 4),
+            "generation": (1, 1_000_000, 1),
+        }
+        for key, (low, high, default_num) in numeric_bounds.items():
+            row = connection.execute("SELECT value FROM system_state WHERE key = ?", (key,)).fetchone()
+            raw_val = row["value"] if row else str(default_num)
+            try:
+                num = int(raw_val)
+                clamped = max(low, min(high, num))
+                if clamped != num:
+                    raise ValueError("out of bounds")
+            except (TypeError, ValueError):
+                clamped = max(low, min(high, default_num))
+                issues.append(f"Invalid system setting '{key}'={raw_val!r}")
+                connection.execute(
+                    "INSERT INTO system_state (key, value, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    (key, str(clamped), now_iso),
+                )
+                fixes.append(f"Repaired '{key}' to safe value {clamped}")
+
+    if not issues:
+        status = "healthy"
+        summary = f"All {checks_run} self-healing checks passed with zero anomalies."
+    elif len(fixes) >= len(issues):
+        status = "healed"
+        summary = f"Detected {len(issues)} issue(s) across {checks_run} checks and automatically repaired {len(fixes)}."
+    else:
+        status = "degraded"
+        summary = f"Detected {len(issues)} issue(s) across {checks_run} checks; repaired {len(fixes)}."
+
+    details = {
+        "integrity_ok": integrity_ok,
+        "issues": issues,
+        "fixes": fixes,
+    }
+    event_id = record_healing_event(
+        status=status,
+        checks_run=checks_run,
+        issues_found=len(issues),
+        issues_fixed=len(fixes),
+        summary=summary,
+        details=details,
+        db_path=db_path,
+    )
+    record_audit_event(
+        event_type="self_heal_check",
+        actor=actor,
+        severity="warning" if issues else "info",
+        details=summary,
+        db_path=db_path,
+    )
+    return {
+        "healing_id": event_id,
+        "status": status,
+        "checks_run": checks_run,
+        "issues_found": len(issues),
+        "issues_fixed": len(fixes),
+        "summary": summary,
+        "details": details,
+    }
+
+
+# ---------------- FULL AUTONOMOUS AI CYCLE ----------------
+
+
+async def run_full_ai_cycle(
+    initiated_by: str = "NEXUS-AUTOLOOP",
+    force_evolve: bool = False,
+    broadcast_fn: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    db_path=None,
+) -> Dict[str, Any]:
+    """Execute one complete autonomous cycle: goal -> decide -> self-heal -> evolve."""
+    if is_system_killed(db_path=db_path):
+        raise RuntimeError("System is in Emergency Lockdown (Kill Code active).")
+
+    active_goals = get_goals(status="active", limit=1, db_path=db_path)
+    created_goal = False
+    if active_goals:
+        goal = active_goals[0]
+    else:
+        topic, category, ctx, _ = propose_autonomous_topic(db_path=db_path)
+        goal = create_goal(
+            title=topic,
+            description=ctx,
+            category=category,
+            priority=2,
+            created_by=initiated_by,
+            db_path=db_path,
+        )
+        created_goal = True
+
+    decision = await run_decision_cycle(
+        topic=goal["title"],
+        context=goal["description"] or "",
+        category=goal["category"] or "strategy",
+        initiated_by=initiated_by,
+        broadcast_fn=broadcast_fn,
+        db_path=db_path,
+    )
+
+    # Advance goal progress based on consensus quality
+    progress_gain = 35 if decision["consensus_score"] >= 0.72 else 25
+    new_progress = min(100, int(goal.get("progress", 0)) + progress_gain)
+    updated_goal = update_goal(
+        goal_id=goal["id"],
+        progress=new_progress,
+        last_decision_id=decision["decision_id"],
+        last_outcome=f"Decision #{decision['decision_id']} ({decision['status']}, {int(decision['consensus_score'] * 100)}% consensus)",
+        db_path=db_path,
+    )
+
+    healing = run_self_heal_check(actor=initiated_by, db_path=db_path)
+
+    evolution = None
+    if force_evolve and not is_system_killed(db_path=db_path):
+        evolution = await evolve_system(broadcast_fn=broadcast_fn, db_path=db_path)
+    elif decision.get("evolution"):
+        evolution = decision["evolution"]
+
+    if broadcast_fn:
+        await broadcast_fn({
+            "type": "full_cycle",
+            "goal_id": goal["id"],
+            "decision_id": decision["decision_id"],
+            "healing_status": healing["status"],
+            "evolved": evolution is not None,
+            "text": (
+                f"Full AI Cycle complete: Goal #{goal['id']} ({updated_goal['progress'] if updated_goal else new_progress}%), "
+                f"Decision #{decision['decision_id']}, Health={healing['status']}."
+            ),
+        })
+
+    return {
+        "goal": updated_goal or goal,
+        "goal_auto_created": created_goal,
+        "decision": decision,
+        "healing": healing,
+        "evolution": evolution,
     }

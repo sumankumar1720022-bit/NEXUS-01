@@ -5,7 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="NEXUS-01 autonomous AI-to-AI decision, discussion, evolution, thought inspector, and emergency kill-code command console." />
   <title>NEXUS-01 — Autonomous AI Council</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b2430'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-size='14' font-weight='700' fill='%2338bdf8'%3EN1%3C/text%3E%3C/svg%3E" />
+  <meta name="theme-color" content="#0a121e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -107,8 +112,10 @@
               <p>Monitor live AI-to-AI deliberations, evolutionary generation, shared data, and safety status.</p>
             </div>
             <div class="inline-actions">
-              <button id="quickDecisionBtn" class="btn btn-primary" type="button">Run Autonomous Decision</button>
+              <button id="quickCycleBtn" class="btn btn-primary" type="button">Run Full AI Cycle</button>
+              <button id="quickDecisionBtn" class="btn" type="button">Run Decision</button>
               <button id="quickEvolveBtn" class="btn btn-emerald" type="button">Evolve Now</button>
+              <button id="selfHealBtn" class="btn" type="button">Self-Heal Check</button>
               <button id="refreshAllBtn" class="btn" type="button">Refresh</button>
             </div>
           </div>
@@ -177,6 +184,37 @@
                 <input type="number" id="cfgMaxTurns" min="2" max="8" value="4" />
               </div>
               <button id="saveAutonomyConfigBtn" class="btn btn-primary" type="button">Save Autonomy Settings</button>
+            </div>
+          </div>
+
+          <div class="panel-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">Autonomous Goals</h3>
+                <span class="badge badge-info" id="goalsCountBadge">0 active</span>
+              </div>
+              <form id="goalForm" class="inline-actions" style="margin-bottom: 12px;">
+                <input type="text" id="goalTitleInput" placeholder="New autonomous goal..." maxlength="200" required style="flex:1;min-width:160px;" />
+                <select id="goalPriorityInput" style="width:92px;">
+                  <option value="1">P1 High</option>
+                  <option value="2" selected>P2</option>
+                  <option value="3">P3</option>
+                  <option value="4">P4</option>
+                  <option value="5">P5 Low</option>
+                </select>
+                <button class="btn btn-sm btn-primary" type="submit">Add Goal</button>
+              </form>
+              <div id="goalsList" class="list-stack"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">Self-Healing Diagnostics</h3>
+                <span class="badge badge-active" id="healingStatusBadge">Ready</span>
+              </div>
+              <div id="healingEventsList" class="list-stack">
+                <div class="empty-state">Click "Self-Heal Check" to run DB integrity, stuck-decision recovery, and agent-weight diagnostics.</div>
+              </div>
             </div>
           </div>
 
