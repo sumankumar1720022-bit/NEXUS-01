@@ -38,6 +38,8 @@ def last_provider_error() -> str:
 
 
 def _safe_provider_error(exc: Exception) -> str:
+    if isinstance(exc, RuntimeError):
+        return str(exc)[:240]
     response = getattr(exc, "response", None)
     status = getattr(response, "status_code", None)
     if status == 401:
@@ -176,7 +178,6 @@ def _extract_gemini(data: Dict[str, Any]) -> str:
         raise RuntimeError(f"Gemini blocked the prompt ({str(prompt_block)[:80]}). Rephrase the request and check the safety settings.")
 
     candidates = data.get("candidates") or []
-    text_parts = []
     finish_reasons = []
     for candidate in candidates:
         if not isinstance(candidate, dict):
@@ -186,15 +187,13 @@ def _extract_gemini(data: Dict[str, Any]) -> str:
             finish_reasons.append(str(reason))
         content = candidate.get("content") or {}
         parts = content.get("parts") or []
-        for part in parts:
-            if isinstance(part, dict) and isinstance(part.get("text"), str):
-                value = part["text"].strip()
-                if value:
-                    text_parts.append(value)
-
-    answer = "\n".join(text_parts).strip()
-    if answer:
-        return answer
+        text_parts = [
+            part["text"].strip()
+            for part in parts
+            if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip()
+        ]
+        if text_parts:
+            return "\\n".join(text_parts).strip()
 
     reason = finish_reasons[0] if finish_reasons else "NO_CANDIDATE"
     if reason in {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"}:
