@@ -1698,7 +1698,7 @@ async def generate_chat_reply(
     - Supports `model_id='COUNCIL'` (all active models) or a specific agent ID.
     - Uses multi-turn history for natural follow-up conversations.
     - Grounded in live SQLite memory when `use_memory=True`.
-    - Automatically upgrades to OpenAI / Gemini when `NEXUS_ENABLE_EXTERNAL_LLM=true`
+    - Automatically upgrades to OpenAI / Gemini / Anthropic when `NEXUS_ENABLE_EXTERNAL_LLM=true`
       and an API key is configured; otherwise uses the deterministic local engine.
     - Strictly refuses to run while the Emergency Kill Switch is active.
     """
