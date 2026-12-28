@@ -45,7 +45,7 @@ Chat now follows a short, inspectable workflow:
 6. Run structural checks for non-empty output, citation markers, and output bounds. These checks do not prove factual correctness.
 7. Persist the response, approach, web sources, and verification summary in chat metadata.
 
-Configure \`NEXUS_WEB_SEARCH_ENABLED=false\` to disable web search. The default is enabled. No additional search API key is required by the current DuckDuckGo HTML adapter.
+Configure `NEXUS_WEB_SEARCH_ENABLED=false` to disable web search. The default is enabled. No additional search API key is required by the current DuckDuckGo HTML adapter.
 
 ## 6. Self-Improvement Boundary
 
