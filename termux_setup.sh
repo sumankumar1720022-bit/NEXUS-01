@@ -10,8 +10,12 @@ if command -v pkg >/dev/null 2>&1; then
 fi
 
 python3 -m pip install --upgrade pip
-# Install core runtime deps (skip optional heavy wheels if Termux build fails)
-python3 -m pip install "fastapi>=0.115,<1.0" "uvicorn>=0.30,<1.0" "python-dotenv>=1.0,<2.0" "httpx2>=2.0,<3.0" "websockets>=12.0"
+# Install core runtime deps (required)
+python3 -m pip install "fastapi>=0.115,<1.0" "uvicorn>=0.30,<1.0"
+# Install optional extras best-effort (app runs offline even if any wheel is skipped)
+python3 -m pip install "python-dotenv>=1.0,<2.0" || true
+python3 -m pip install "websockets>=12.0" || true
+python3 -m pip install "httpx2>=2.0,<3.0" || python3 -m pip install "httpx>=0.27,<1.0" || true
 
 echo ""
 echo "Setup complete! Starting NEXUS-01..."

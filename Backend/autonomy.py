@@ -16,7 +16,13 @@ import re
 from collections import Counter
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-import httpx2 as httpx
+try:
+    import httpx2 as httpx
+except ImportError:
+    try:
+        import httpx
+    except ImportError:
+        httpx = None
 
 from Backend.database import (
     DEFAULT_AGENTS,
@@ -127,6 +133,8 @@ async def _call_external_llm(system_prompt: str, user_prompt: str) -> Optional[T
     Returns (provider_label, text) on success, or None if unavailable/failed.
     """
     if os.getenv("NEXUS_ENABLE_EXTERNAL_LLM", "false").lower() != "true":
+        return None
+    if httpx is None:
         return None
 
     openai_key = os.getenv("OPENAI_API_KEY", "").strip()
