@@ -193,7 +193,7 @@ def _extract_gemini(data: Dict[str, Any]) -> str:
             if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip()
         ]
         if text_parts:
-            return "\\n".join(text_parts).strip()
+            return "\n".join(text_parts).strip()
 
     reason = finish_reasons[0] if finish_reasons else "NO_CANDIDATE"
     if reason in {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"}:
