@@ -162,3 +162,47 @@ def test_provider_preferences_normalize_external_llm_flag(tmp_path, monkeypatch)
     lines = env_file.read_text(encoding="utf-8").splitlines()
     assert lines.count("NEXUS_ENABLE_EXTERNAL_LLM=true") == 1
     assert not any(line == "NEXUS_ENABLE_EXTERNAL_LLM=false" for line in lines)
+
+
+
+def test_gemini_extractor_handles_multiple_parts_and_candidates():
+    from Backend.providers import _extract_gemini
+
+    payload = {
+        "candidates": [
+            {"content": {"parts": [{"text": "First part"}, {"text": "Second part"}]}},
+            {"content": {"parts": [{"text": "Another candidate"}]}},
+        ]
+    }
+    assert _extract_gemini(payload) == "First part\nSecond part"
+
+
+def test_gemini_extractor_explains_blocked_and_empty_responses():
+    import pytest
+    from Backend.providers import _extract_gemini
+
+    with pytest.raises(RuntimeError, match="blocked the prompt"):
+        _extract_gemini({"promptFeedback": {"blockReason": "SAFETY"}})
+
+    with pytest.raises(RuntimeError, match="blocked the response"):
+        _extract_gemini({"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]})
+
+    with pytest.raises(RuntimeError, match="no text"):
+        _extract_gemini({"candidates": [{"finishReason": "STOP", "content": {"parts": []}}]})
+
+
+def test_provider_error_classifies_common_gemini_http_errors():
+    from Backend.providers import _safe_provider_error
+
+    def error_for(status):
+        class FakeResponse:
+            status_code = status
+        class FakeHTTPError(Exception):
+            response = FakeResponse()
+        return _safe_provider_error(FakeHTTPError())
+
+    assert "API key" in error_for(401)
+    assert "permissions" in error_for(403)
+    assert "model" in error_for(404)
+    assert "request" in error_for(400)
+    assert "quota" in error_for(429)

@@ -38,14 +38,22 @@ def last_provider_error() -> str:
 
 
 def _safe_provider_error(exc: Exception) -> str:
+    if isinstance(exc, RuntimeError):
+        return str(exc)[:240]
     response = getattr(exc, "response", None)
     status = getattr(response, "status_code", None)
-    if status in (401, 403):
-        return "Authentication rejected (check the provider key and account access)."
+    if status == 401:
+        return "Authentication rejected (check the provider API key)."
+    if status == 403:
+        return "Provider denied access (check API permissions, project access, and account restrictions)."
+    if status == 404:
+        return "Provider model or endpoint was not found (check the configured model ID)."
     if status == 429:
-        return "Provider rate limit or quota reached (check usage and billing limits)."
+        return "Provider rate limit or quota reached (check usage limits and billing)."
+    if status == 400:
+        return "Provider rejected the request (check model availability, request format, and supported settings)."
     if status and status >= 500:
-        return f"Provider service error (HTTP {status})."
+        return f"Provider service error (HTTP {status}). Try again later."
     if status:
         return f"Provider request rejected (HTTP {status})."
     name = type(exc).__name__.lower()
@@ -163,11 +171,36 @@ def _extract_openai(data: Dict[str, Any]) -> str:
 
 
 def _extract_gemini(data: Dict[str, Any]) -> str:
+    """Extract all usable Gemini text and explain common blocked/empty responses."""
+    prompt_feedback = data.get("promptFeedback") or {}
+    prompt_block = prompt_feedback.get("blockReason")
+    if prompt_block:
+        raise RuntimeError(f"Gemini blocked the prompt ({str(prompt_block)[:80]}). Rephrase the request and check the safety settings.")
+
     candidates = data.get("candidates") or []
-    if not candidates:
-        return ""
-    parts = candidates[0].get("content", {}).get("parts", [])
-    return "\n".join(p.get("text", "") for p in parts if isinstance(p.get("text"), str)).strip()
+    finish_reasons = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        reason = candidate.get("finishReason")
+        if reason:
+            finish_reasons.append(str(reason))
+        content = candidate.get("content") or {}
+        parts = content.get("parts") or []
+        text_parts = [
+            part["text"].strip()
+            for part in parts
+            if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip()
+        ]
+        if text_parts:
+            return "\n".join(text_parts).strip()
+
+    reason = finish_reasons[0] if finish_reasons else "NO_CANDIDATE"
+    if reason in {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"}:
+        raise RuntimeError(f"Gemini blocked the response ({reason}). Try rephrasing the request.")
+    if reason == "MAX_TOKENS":
+        raise RuntimeError("Gemini reached the response token limit before returning usable text.")
+    raise RuntimeError(f"Gemini returned no text (finish reason: {reason}). Check the selected model and API response.")
 
 
 async def _request_provider(provider: str, system_prompt: str, user_prompt: str,
