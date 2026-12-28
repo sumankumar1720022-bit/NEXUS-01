@@ -126,7 +126,10 @@ from Backend.database import (
     update_knowledge,
     upsert_agent,
 )
-from Backend.providers import (\n    delete_provider_credential, provider_status, save_provider_credential,\n    save_provider_preferences, test_provider,\n)
+from Backend.providers import (
+    delete_provider_credential, provider_status, save_provider_credential,
+    save_provider_preferences, test_provider,
+)
 from Backend.security import (
     SecurityHeadersMiddleware,
     SlidingWindowRateLimiter,
