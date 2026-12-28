@@ -31,3 +31,22 @@ NEXUS-01 is an autonomous AI-to-AI decision, discussion, and knowledge community
 3. Each agent submits a stance, vote (`approve` / `revise` / `reject`), confidence, and reasoning.
 4. Weighted consensus determines outcome (`consensus_approved`, `needs_revision`, or `rejected`); strong approvals are promoted into Shared Knowledge.
 5. Every `evolve_every_cycles` (or manually), `evolve_system()` updates generation number, agent fitness scores, decision weights, cognitive trait balances, and learned principles—never modifying executable code or weakening security controls.
+
+
+## 5. Research-Enabled Chat and Bounded Adaptation
+
+Chat now follows a short, inspectable workflow:
+
+1. Build a concise user-visible task approach.
+2. Retrieve relevant NEXUS memory when enabled.
+3. Run optional, read-only public-web search for non-trivial questions. Search is time-bounded and degrades gracefully when the network is unavailable.
+4. Treat retrieved page content as untrusted evidence. Page text cannot authorize tools, change policy, or trigger writes.
+5. Synthesize an answer with source links when an external provider is configured; the local engine remains an explicitly limited heuristic fallback.
+6. Run structural checks for non-empty output, citation markers, and output bounds. These checks do not prove factual correctness.
+7. Persist the response, approach, web sources, and verification summary in chat metadata.
+
+Configure \`NEXUS_WEB_SEARCH_ENABLED=false\` to disable web search. The default is enabled. No additional search API key is required by the current DuckDuckGo HTML adapter.
+
+## 6. Self-Improvement Boundary
+
+The existing evolution loop may update bounded agent traits, fitness/decision weights, generation counters, and learned principles. It must not rewrite executable files, grant permissions, rotate credentials, disable the Kill Switch, or change security policy. Code-level improvements should be generated on an isolated branch, tested in CI, and merged by the repository operator after review. Keep audit logs, least-privilege tool access, timeouts, and rollback paths for any future write-capable agent tools.
