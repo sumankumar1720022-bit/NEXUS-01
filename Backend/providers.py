@@ -83,7 +83,7 @@ def save_provider_preferences(env_path: Path, provider: str, fallback: bool,
     for key, value in values.items():
         if key not in seen:
             output.append(f"{key}={value}")
-    data = "\n".join(output).rstrip() + "\\n"
+    data = "\n".join(output).rstrip() + "\n"
     fd, temp_name = tempfile.mkstemp(prefix=".nexus-env-", dir=str(env_path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
