@@ -294,8 +294,29 @@
       const isHybrid = Boolean(s.external_llm_enabled && s.external_provider);
       $("providerModeBadge").textContent = isHybrid ? `hybrid-${s.external_provider}` : "local-engine";
       $("gptEngineNote").textContent = isHybrid
-        ? `Hybrid ${s.external_provider.toUpperCase()} + NEXUS-01 Memory`
-        : "Local Reasoning Engine · Replies grounded in NEXUS-01 memory";
+        ? `Connected · ${s.external_provider.toUpperCase()} + NEXUS memory`
+        : "Local mode · Add a provider API key for open-ended AI answers";
+      const engineBadge = $("chatEngineBadge");
+      const engineTitle = $("chatProviderTitle");
+      const engineDescription = $("chatProviderDescription");
+      if (engineBadge && engineTitle && engineDescription) {
+        if (isHybrid) {
+          engineBadge.textContent = s.external_provider.toUpperCase() + " CONNECTED";
+          engineBadge.className = "chat-engine-badge is-connected";
+          engineTitle.textContent = "Advanced AI provider connected";
+          engineDescription.textContent = "NEXUS will answer with " + s.external_provider.toUpperCase() + " and use relevant memory only when it helps.";
+        } else if (!s.external_llm_enabled) {
+          engineBadge.textContent = "LOCAL MODE";
+          engineBadge.className = "chat-engine-badge is-local";
+          engineTitle.textContent = "Hosted AI is switched off";
+          engineDescription.textContent = "Open AI settings to enable a provider and configure its server-side API key. Local mode has limited open-ended answers.";
+        } else {
+          engineBadge.textContent = "KEY REQUIRED";
+          engineBadge.className = "chat-engine-badge is-warning";
+          engineTitle.textContent = "No AI provider key is configured";
+          engineDescription.textContent = "Add an OpenAI, Gemini, or Claude API key to the private server .env file, then restart the server and test the connection.";
+        }
+      }
 
       const ghBadge = $("authGithubBadge");
       if (ghBadge) {
@@ -1643,6 +1664,7 @@
       }
     });
 
+    $("chatProviderSettingsBtn").addEventListener("click", () => switchView("admin"));
     $("gptComposerForm").addEventListener("submit", (e) => {
       e.preventDefault();
       const text = gptInput.value.trim();
