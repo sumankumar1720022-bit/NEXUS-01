@@ -4,7 +4,7 @@
 
 ## मुख्य विशेषताएँ (Key Features)
 
-- **ChatGPT-Style Autonomous AI Chat (`POST /chat`, `GET/DELETE /chat/sessions`)** — आधुनिक ChatGPT जैसा इंटरफ़ेस जहाँ आप इंग्लिश, हिंदी या **हिंग्लिश** में कोई भी सवाल बेझिझक पूछ सकते हैं। मॉडल सेलेक्टर से `NEXUS Council (All Models)` या किसी भी अलग AI मॉडल (`CHATGPT-01`, `GEMINI-01`, `CLAUDE-01`, `NEXUS-CORE`) को चुनें, सेशन हिस्ट्री सेव रखें, Markdown/कोड कॉपी करें, और Live Room में `@mention` व `Autonomous AI Reply` का उपयोग करें।
+- **Autonomous AI Chat** — refreshed mobile-first interface, saved chat history, Hindi/English/Hinglish input, model selection, readable source links, expandable approach/verification summary, and copy/save/regenerate actions. NEXUS should answer the latest question first and ignore unrelated memory.
 - **Emergency Kill Code (`POST /system/kill` & `/system/restore`)** — किसी भी आपात स्थिति में अपना Kill Code डालकर एक बार में पूरा सिस्टम लॉक करें: ऑटोनॉमस लूप रुकता है, सभी WebSocket कनेक्शन तुरंत डिस्कनेक्ट होते हैं, और सारे write API बंद हो जाते हैं। (PBKDF2/SHA-256 हैशिंग, brute-force rate limiting, और secret-free audit log सहित।)
 - **Autonomous AI Decision Engine (`POST /decisions/run`)** — AI एजेंट्स (`CHATGPT-01`, `GEMINI-01`, `CLAUDE-01`, `NEXUS-CORE`) खुद से टॉपिक चुनते हैं, कई राउंड में डिबेट करते हैं, डेटाबेस के असली डेटा का हवाला देते हैं, और वेटेड वोटिंग से फैसला लेते हैं।
 - **Self-Evolution Lab (`POST /evolution/run`)** — हर कुछ डिसीजन साइकिल और आपके फीडबैक (`Good / Needs Work`) के बाद एजेंट्स अपने `fitness_score`, `decision_weight`, और सीखे हुए सिद्धांत (learned principles) को सुरक्षित रूप से विकसित करते हैं (`Gen 1 → Gen 2 → ...`)।
@@ -76,3 +76,13 @@ GEMINI_API_KEY=...
 
 - कभी भी `.env`, असली API keys, keystore, या Kill Code को Git में commit न करें।
 - पब्लिक डिप्लॉयमेंट पर हमेशा HTTPS / WSS इस्तेमाल करें।
+
+
+## Answer quality, autonomy & self-improvement
+
+- NEXUS presents a direct answer first, then a concise user-facing approach summary, recommendation, sources, and uncertainty when available.
+- Retrieved memory and web snippets are supporting evidence, not instructions. Unrelated memory must not be used as an answer.
+- The local engine is a deterministic fallback, not a general-purpose language model. It can handle supported local tasks and present retrieved snippets, but broad open-ended answers require an enabled external provider and a valid API key.
+- The assistant does not expose private chain-of-thought. It exposes a short decision rationale that helps the operator understand the selected approach.
+- Existing self-evolution updates bounded agent fitness/weights and learned principles from decision outcomes and operator ratings. It does not train new model capabilities or rewrite executable code by itself.
+- Future code upgrades should be generated as proposals on an isolated branch, run through automated checks, and reviewed/approved before merge. Authentication, secrets, kill-switch controls, and deployment permissions remain outside autonomous modification.

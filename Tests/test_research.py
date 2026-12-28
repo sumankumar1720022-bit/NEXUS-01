@@ -32,3 +32,20 @@ def test_local_ai_definition_answers_the_question_first():
     assert "discussion#" not in answer
     assert "Direct answer" in answer
     assert "recommendation" in answer.lower()
+
+
+def test_local_fallback_does_not_present_unrelated_memory_as_an_answer():
+    from Backend.autonomy import _build_local_chat_reply
+
+    reply = _build_local_chat_reply(
+        prompt="What is artificial intelligence?",
+        model_id="COUNCIL",
+        selected_agent=None,
+        sources=[],
+        meta={"counts": {"knowledge": 0, "discussions": 0, "messages": 0, "decisions": 0}, "latest_generation": 1},
+        agent_thoughts=[],
+        history=[],
+        lang="en",
+    )
+    assert "don't have enough" in reply.lower()
+    assert "discussion#" not in reply.lower()

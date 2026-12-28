@@ -600,6 +600,9 @@
         const modeTag = meta.provider_mode === "local-engine" ? "local" : meta.provider_mode || "";
         const thoughts = Array.isArray(meta.agent_thoughts) ? meta.agent_thoughts : [];
         const sources = Array.isArray(meta.sources) ? meta.sources : [];
+        const webSources = Array.isArray(meta.web_sources) ? meta.web_sources : [];
+        const approach = Array.isArray(meta.approach) ? meta.approach : [];
+        const verification = meta.verification && typeof meta.verification === "object" ? meta.verification : {};
 
         const thoughtsHtml = thoughts.length
           ? `
@@ -628,13 +631,25 @@
           : "";
 
         const sourcesHtml = sources.length
-          ? `<div class="source-chips">${sources
-              .slice(0, 5)
-              .map(
-                (s) =>
-                  `<span class="source-chip" title="${escapeHtml(s.title)}">${escapeHtml(s.ref)}</span>`
-              )
-              .join("")}</div>`
+          ? `<div class="source-chips">${sources.slice(0, 5).map((s) =>
+              `<span class="source-chip" title="${escapeHtml(s.title)}">${escapeHtml(s.ref)}</span>`
+            ).join("")}</div>`
+          : "";
+        const webSourcesHtml = webSources.length
+          ? `<div class="answer-sources"><strong>Web sources</strong>${webSources.slice(0, 5).map((s, i) => {
+              const url = String(s.url || "");
+              const safeUrl = /^https?:\/\//i.test(url) ? escapeHtml(url) : "";
+              return safeUrl ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${i + 1}. ${escapeHtml(s.title || "Source")}</a>` : "";
+            }).join("")}</div>`
+          : "";
+        const approachHtml = approach.length || verification.checks
+          ? `<details class="decision-summary">
+              <summary><span>How NEXUS approached this</span><span class="summary-hint">View summary</span></summary>
+              <div class="decision-summary-body">
+                ${approach.length ? `<ol>${approach.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>` : ""}
+                ${verification.checks ? `<p class="verification-note">${verification.passed ? "✓ Basic response checks passed" : "Review recommended: some response checks need attention"}</p>` : ""}
+              </div>
+            </details>`
           : "";
 
         const isLast = idx === state.chatMessages.length - 1;
@@ -647,7 +662,9 @@
                 <span class="gpt-meta-tag">${escapeHtml([genTag, modeTag, fmtTime(msg.created_at)].filter(Boolean).join(" · "))}</span>
               </div>
               <div class="gpt-prose">${renderSafeMarkdown(msg.content)}</div>
+              ${webSourcesHtml}
               ${sourcesHtml}
+              ${approachHtml}
               ${thoughtsHtml}
               <div class="gpt-actions">
                 <button class="msg-action-btn" type="button" data-copy-msg="${idx}">Copy</button>
