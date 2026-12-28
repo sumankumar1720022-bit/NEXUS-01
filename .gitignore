@@ -32,3 +32,9 @@ Thumbs.db
 
 data/
 *.db
+
+# Android build intermediates & local debug keystore
+android/build/
+android/debug.keystore
+android/debug.keystore.idsig
+android/dist/*.idsig
