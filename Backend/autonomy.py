@@ -1882,6 +1882,9 @@ async def generate_chat_reply(
             "Check the publication date and original source before relying on them.\n\n"
             + evidence_lines
         )
+    if approach:
+        approach_lines = "\n".join(f"{idx}. {step}" for idx, step in enumerate(approach, 1))
+        reply_text += "\n\n### Approach\n" + approach_lines
     verification = verify_reply(reply_text, web_sources)
 
     responder_id = "NEXUS-COUNCIL" if requested_model == "COUNCIL" else requested_model
