@@ -54,6 +54,9 @@ def test_local_fallback_does_not_present_unrelated_memory_as_an_answer():
 def test_provider_preferences_preserve_api_keys_and_update_env_atomically(tmp_path, monkeypatch):
     from Backend.providers import save_provider_preferences, provider_status
 
+    monkeypatch.setenv("NEXUS_AI_PROVIDER", "auto")
+    monkeypatch.setenv("NEXUS_AI_FALLBACK_ENABLED", "true")
+    monkeypatch.setenv("NEXUS_ENABLE_EXTERNAL_LLM", "false")
     env_file = tmp_path / ".env"
     env_file.write_text("OPENAI_API_KEY=keep-this-secret\nCUSTOM_SETTING=keep-me\n", encoding="utf-8")
     save_provider_preferences(
@@ -64,7 +67,6 @@ def test_provider_preferences_preserve_api_keys_and_update_env_atomically(tmp_pa
     assert "CUSTOM_SETTING=keep-me" in content
     assert "NEXUS_AI_PROVIDER=gemini" in content
     assert "NEXUS_AI_FALLBACK_ENABLED=true" in content
-    assert monkeypatch.getenv("NEXUS_AI_PROVIDER") if hasattr(monkeypatch, "getenv") else True
     assert provider_status()["selected_provider"] == "gemini"
 
 
